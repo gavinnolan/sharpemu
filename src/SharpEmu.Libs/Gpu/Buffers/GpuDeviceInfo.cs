@@ -62,6 +62,9 @@ public sealed unsafe class GpuDeviceInfo : IImageFormatSupport
         return hostProperties.MinImportedHostPointerAlignment;
     }
 
+    // samplerFilterMinmax is enabled, so a sampler can reduce with min or max instead of blending.
+    public bool SamplerFilterMinmaxSupported { get; init; }
+
     public GpuDeviceInfo(Vk vk, PhysicalDevice physicalDevice, Device device)
     {
         Vk = vk;

@@ -34,6 +34,7 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
 
     private static readonly ThreadCounter _drawReplays = new();
     private static readonly ThreadCounter _drawReplayMisses = new();
+    private static readonly ThreadCounter _drawsSkippedForCompile = new();
     private static readonly bool DrawReplayEnabled = Environment.GetEnvironmentVariable("SHARPEMU_DRAW_REPLAY") != "0";
     private readonly Dictionary<ShaderProgramInfo, bool> _replayablePrograms = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ShaderProgramInfo, bool> _tableReplayablePrograms = new(ReferenceEqualityComparer.Instance);
@@ -49,7 +50,7 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
         ["sequence", "pixel_active", "vertex_program", "vertex_images", "vertex_samplers", "vertex_buffers", "vertex_table", "vertex_extras",
          "vertex_ranges", "vertex_heaps", "vertex_mips",
          "pixel_program", "pixel_images", "pixel_samplers", "pixel_buffers", "pixel_table", "pixel_extras", "pixel_ranges", "pixel_heaps", "pixel_mips",
-         "vertex_input", "targets", "host"];
+         "vertex_input", "targets", "host", "pipeline_compiling"];
     private static readonly ThreadCounter[] _replayMisses = Array.ConvertAll(ReplayMissNames, _ => new ThreadCounter());
 
     private static bool ReplayMiss(int reason)
@@ -97,7 +98,7 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
         _unreplayablePrograms.IsEmpty ? "none" : string.Join(",", _unreplayablePrograms.Select(pair => FormattableString.Invariant($"{pair.Key}:{pair.Value}")));
 
     public static string TakeInPlaceReport() => FormattableString.Invariant(
-        $"in_place={_inPlaceDraws.Take()} in_place_refused={_inPlaceRefused.Take()} draw_replays={_drawReplays.Take()} draw_replay_misses={_drawReplayMisses.Take()} ") +
+        $"in_place={_inPlaceDraws.Take()} in_place_refused={_inPlaceRefused.Take()} draw_replays={_drawReplays.Take()} draw_replay_misses={_drawReplayMisses.Take()} draws_skipped_compiling={_drawsSkippedForCompile.Take()} ") +
         "replay_seal_refused=" + TakeSealRefusals() + " replay_miss=" + TakeReplayMisses() + " unreplayable_programs=" + DescribeUnreplayablePrograms() +
         " " + TakeDispatchReplayReport();
 
@@ -725,7 +726,11 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
             }
         }
 
-        var pipeline = ResolvePipeline(record, ref state, vertexInput, state.PixelActive ? pixelInput : null);
+        if (!TryResolvePipeline(record, ref state, vertexInput, state.PixelActive ? pixelInput : null, out var pipeline))
+        {
+            return;
+        }
+
         if (record.SetBindDebug)
         {
             SetDrawDebugPhase(submitId, in draw, 0x100);
@@ -1104,7 +1109,11 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
             ? _host.ObtainBuffer(emission.IndirectArgumentsAddress,
                 emission.Indexed ? RenderExecutor.IndexedIndirectArgumentsSize : RenderExecutor.AutoIndirectArgumentsSize, isWritten: false)
             : default;
-        var pipeline = ResolvePipeline(record, ref state, vertexInput, state.PixelActive ? pixelInput : null);
+        if (!TryResolvePipeline(record, ref state, vertexInput, state.PixelActive ? pixelInput : null, out var pipeline))
+        {
+            return ReplayMiss(23);
+        }
+
         if (!_host.TryReplayDraw(in pipeline, vertexInput.Stage.Resources.UserData,
                 state.PixelActive ? pixelInput.Stage.Resources.UserData : ReadOnlySpan<uint>.Empty))
         {
@@ -1468,7 +1477,10 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
         return rendering;
     }
 
-    private PipelineHandle ResolvePipeline(ResolvedDraw record, ref DrawState state, VertexInputInfo vertexInput, PixelInputInfo? pixelInput)
+    // False while the draw's graphics pipeline is still compiling off this thread: the draw is skipped rather than holding
+    // the whole submission (and the title's frame pacing) for a multi-second compile.
+    private bool TryResolvePipeline(ResolvedDraw record, ref DrawState state, VertexInputInfo vertexInput, PixelInputInfo? pixelInput,
+        out PipelineHandle pipeline)
     {
         var boundSlots = 0u;
         for (var index = 0; index < state.ColorCount; index++)
@@ -1494,10 +1506,11 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
         var kept = _pipeline;
         if (kept.Valid && kept.Key == key && kept.Rendering.Equals(state.Rendering))
         {
-            return kept.Handle;
+            pipeline = kept.Handle;
+            return true;
         }
 
-        var pipeline = _pipelines.CreateGraphicsPipeline(
+        if (!_pipelines.TryGetGraphicsPipeline(
             DrawState.BoundColors(ref state),
             in state.Depth,
             vertexInput,
@@ -1508,12 +1521,18 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
             record.PrimitiveRestart,
             state.Programs.DisableBlending,
             state.Programs.Vertex,
-            state.Programs.Pixel);
+            state.Programs.Pixel,
+            out pipeline))
+        {
+            _drawsSkippedForCompile.Increment();
+            return false;
+        }
+
         kept.Key = key;
         kept.Rendering = state.Rendering;
         kept.Handle = pipeline;
         kept.Valid = true;
-        return pipeline;
+        return true;
     }
 
     private void EmitDraw(GuestPrimitiveType primitiveType, VertexInputInfo vertexInput, in DrawCall draw, in DrawEmission emission)

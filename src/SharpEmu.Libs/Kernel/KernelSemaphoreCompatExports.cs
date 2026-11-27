@@ -29,6 +29,9 @@ public static class KernelSemaphoreCompatExports
         public int Count { get; set; }
         public int WaitingThreads { get; set; }
         public object Gate { get; } = new();
+        // The last signal, for the long-wait report: who normally releases a waiter that is now stuck.
+        public string? LastSignalSite { get; set; }
+        public long LastSignalTimestamp { get; set; }
     }
 
     [SysAbiExport(
@@ -182,8 +185,12 @@ public static class KernelSemaphoreCompatExports
             }
         }
 
+        var longWait = new LongSemaphoreWait(handle, semaphore, needCount, FormatCallSite(ctx), System.Diagnostics.Stopwatch.GetTimestamp());
+        TrackLongWait(longWait);
+
         int ResumeWait()
         {
+            EndLongWait(longWait);
             if (timeoutAddress != 0)
             {
                 _ = TryWriteUInt32(ctx, timeoutAddress, 0);
@@ -231,6 +238,7 @@ public static class KernelSemaphoreCompatExports
                     semaphore.Count -= needCount;
                     semaphore.WaitingThreads = Math.Max(0, semaphore.WaitingThreads - 1);
                     GuestThreadExecution.TryConsumeCurrentThreadBlock(out _);
+                    EndLongWait(longWait);
                     if (_traceSema)
                     {
                         TraceSemaphore($"wait-recheck handle=0x{handle:X8} name='{semaphore.Name}' need={needCount} count={semaphore.Count} {FormatCallSite(ctx)}");
@@ -248,14 +256,84 @@ public static class KernelSemaphoreCompatExports
 
         // Not a guest thread (or no scheduler): fall back to a host-thread
         // wait so the semantics still hold on non-cooperative callers.
-        return WaitSemaphoreOnHostThread(
-            ctx,
-            semaphore,
-            handle,
-            needCount,
-            hasTimeout,
-            timeoutAddress,
-            timeoutUsec);
+        try
+        {
+            return WaitSemaphoreOnHostThread(
+                ctx,
+                semaphore,
+                handle,
+                needCount,
+                hasTimeout,
+                timeoutAddress,
+                timeoutUsec);
+        }
+        finally
+        {
+            EndLongWait(longWait);
+        }
+    }
+
+    // A guest thread blocked on a semaphore for over 20 s is reported once, with the count, the other waiters and
+    // the call site: a title whose own watchdog aborts after 30 s leaves no other trace of what its thread waited on.
+    private sealed record LongSemaphoreWait(uint Handle, KernelSemaphoreState Semaphore, int Need, string CallSite, long Started)
+    {
+        public bool Reported;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<LongSemaphoreWait, byte> _longWaits = new();
+    private static int _longWaitWatcherStarted;
+
+    private static void TrackLongWait(LongSemaphoreWait wait)
+    {
+        _longWaits[wait] = 0;
+        if (Interlocked.Exchange(ref _longWaitWatcherStarted, 1) != 0)
+        {
+            return;
+        }
+
+        new Thread(() =>
+        {
+            while (true)
+            {
+                Thread.Sleep(5000);
+                foreach (var entry in _longWaits.Keys)
+                {
+                    var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(entry.Started);
+                    if (entry.Reported || elapsed < TimeSpan.FromSeconds(20))
+                    {
+                        continue;
+                    }
+
+                    entry.Reported = true;
+                    int count;
+                    int waiters;
+                    string lastSignal;
+                    lock (entry.Semaphore.Gate)
+                    {
+                        count = entry.Semaphore.Count;
+                        waiters = entry.Semaphore.WaitingThreads;
+                        lastSignal = entry.Semaphore.LastSignalSite is { } site
+                            ? $"{site} {System.Diagnostics.Stopwatch.GetElapsedTime(entry.Semaphore.LastSignalTimestamp).TotalSeconds:F0}s ago"
+                            : "never";
+                    }
+
+                    Console.Error.WriteLine(
+                        $"[LOADER][WARN] sema wait blocked >20s: handle=0x{entry.Handle:X8} name='{entry.Semaphore.Name}' " +
+                        $"need={entry.Need} count={count} waiters={waiters} waiter=[{entry.CallSite}] last_signal=[{lastSignal}]");
+                }
+            }
+        })
+        { IsBackground = true, Name = "SharpEmu semaphore wait watcher" }.Start();
+    }
+
+    private static void EndLongWait(LongSemaphoreWait wait)
+    {
+        if (_longWaits.TryRemove(wait, out _) && wait.Reported)
+        {
+            Console.Error.WriteLine(
+                $"[LOADER][WARN] sema wait resumed after {System.Diagnostics.Stopwatch.GetElapsedTime(wait.Started).TotalSeconds:F0}s: " +
+                $"handle=0x{wait.Handle:X8} name='{wait.Semaphore.Name}'");
+        }
     }
 
     private static int WaitSemaphoreOnHostThread(
@@ -393,6 +471,8 @@ public static class KernelSemaphoreCompatExports
             }
 
             semaphore.Count += signalCount;
+            semaphore.LastSignalSite = $"thread='{Thread.CurrentThread.Name}' {FormatCallSite(ctx)}";
+            semaphore.LastSignalTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             signalTrace.Record(SemaphoreSignalProfile.Stage.Published, semaphore.Count, semaphore.WaitingThreads);
             // Wake host-thread waiters parked in the fallback path.
             Monitor.PulseAll(semaphore.Gate);

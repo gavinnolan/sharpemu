@@ -131,6 +131,14 @@ public sealed partial class DirectExecutionBackend
 			{
 				return -1;
 			}
+			// LOCAL DIAGNOSTIC (gta6-pkg, not for PR): step over a title's deliberate crash write so a stall can be observed.
+			if (exceptionCode == 3221225477u && _diagSkipFaultRips.Contains(rip) &&
+				TryReadFaultingInstruction(rip, out var diagInstruction))
+			{
+				Console.Error.WriteLine($"[LOADER][WARN] DIAG skipped the crash write at 0x{rip:X16}");
+				WriteCtxU64(contextRecord, CTX_RIP, rip + (ulong)diagInstruction.Length);
+				return -1;
+			}
 			if (exceptionCode == 3221225477u && TryHandleLazyCommittedPage(exceptionRecord, rip, rsp))
 			{
 				return -1;

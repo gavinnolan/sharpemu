@@ -383,7 +383,7 @@ public static partial class AmprExports
             command.RecordOffset = state.WriteOffset;
         }
 
-        if (!AppendCommandBufferRecord(ctx, commandBuffer, record))
+        if (!AppendCommandBufferRecord(ctx, commandBuffer, record, hostExecuted: true))
         {
             return SetAmmResult(ctx, KernelEbusy);
         }

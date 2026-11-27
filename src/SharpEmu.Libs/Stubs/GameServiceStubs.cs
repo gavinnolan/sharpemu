@@ -219,6 +219,20 @@ public static class GameServiceStubs
         Target = Generation.Gen5, LibraryName = "libSceVoice")]
     public static int VoiceEnd(CpuContext ctx) => Ok(ctx);
 
+    // (port, uint32* bitrate): reports the 16 kbit/s rate of a voice port; no voice data is ever produced.
+    [SysAbiExport(Nid = "cJLufzou6bc", ExportName = "sceVoiceGetBitRate",
+        Target = Generation.Gen5, LibraryName = "libSceVoice")]
+    public static int VoiceGetBitRate(CpuContext ctx)
+    {
+        var bitRate = ctx[CpuRegister.Rsi];
+        if (bitRate != 0)
+        {
+            _ = ctx.TryWriteUInt32(bitRate, 16000);
+        }
+
+        return Ok(ctx);
+    }
+
 
     [SysAbiExport(Nid = "amuBfI-AQc4", ExportName = "sceRudpInit",
         Target = Generation.Gen4 | Generation.Gen5, LibraryName = "libSceRudp")]

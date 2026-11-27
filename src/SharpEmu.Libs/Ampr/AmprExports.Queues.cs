@@ -41,6 +41,38 @@ public static partial class AmprExports
         return (int)OrbisGen2Result.ORBIS_GEN2_OK;
     }
 
+    // Every queue's pending buffers, for the stalled-wait warning: the counter waits and writes each one still has.
+    private static string DescribeQueuedCounterCommands()
+    {
+        var builder = new System.Text.StringBuilder();
+        foreach (var (key, queue) in _commandQueues)
+        {
+            builder.Append($" [{key.Engine} {key.Priority}: {queue.DescribePending()}]");
+        }
+
+        return builder.ToString();
+    }
+
+    private static string DescribeCounterCommands(CapturedCommands commands, int next)
+    {
+        var parts = new List<string>();
+        for (var index = next; index < commands.Order.Length; index++)
+        {
+            var entry = commands.Order[index];
+            if (entry.Kind != 5)
+            {
+                continue;
+            }
+
+            var counter = commands.CounterCommands[entry.Index];
+            parts.Add(counter.IsWait
+                ? $"wait c{counter.Counter:X}{(counter.Operation == 1 ? ">" : $"?{counter.Operation}")}{counter.Value:X}"
+                : $"write c{counter.Counter:X}={counter.Value:X}");
+        }
+
+        return $"buf=0x{commands.CommandBuffer:X}({string.Join(',', parts)})";
+    }
+
     internal sealed class AmprSubmission
     {
         private readonly ManualResetEventSlim _completed = new();
@@ -83,7 +115,10 @@ public static partial class AmprExports
             lock (_gate)
             {
                 var next = 0;
-                if (_pending.Count == 0 &&
+                // File reads always run on the queue's thread, as the AMPR engine runs them while the title goes on:
+                // run on the submitting thread, a slow disk holds that thread for the whole read (GTA VI's render
+                // thread missed its frame for over 30 s and the title's watchdog aborted it).
+                if (_pending.Count == 0 && IsShortEnoughToRunInline(captured) &&
                     RunCommands(ctx, captured, ref next, stopAtUnmetWait: true, out var executionResult, out var errorOffset))
                 {
                     submission.Complete(executionResult, errorOffset, inline: true);
@@ -109,6 +144,36 @@ public static partial class AmprExports
             }
 
             return submission;
+        }
+
+        // Small reads run on the submitting thread as before; a batch of many or large reads goes to the queue's
+        // thread so a slow disk cannot hold the caller (a title's render thread) for the whole batch.
+        private static bool IsShortEnoughToRunInline(CapturedCommands captured)
+        {
+            const int MaxInlineReads = 4;
+            const ulong MaxInlineBytes = 256 * 1024;
+            if (captured.ReadCommands.Length > MaxInlineReads)
+            {
+                return false;
+            }
+
+            ulong bytes = 0;
+            foreach (var read in captured.ReadCommands)
+            {
+                bytes += read.Size;
+            }
+
+            return bytes <= MaxInlineBytes;
+        }
+
+        public string DescribePending()
+        {
+            lock (_gate)
+            {
+                return _pending.Count == 0
+                    ? "idle"
+                    : string.Join(' ', _pending.Select(static run => DescribeCounterCommands(run.Commands, run.Next)));
+            }
         }
 
         private void Drain()

@@ -384,6 +384,12 @@ public sealed partial class DirectExecutionBackend
 			}
 			_guestSamplerReports.Add($"ticks={Stopwatch.GetTimestamp()} {message}");
 		}
+
+		// LOCAL DIAGNOSTIC (gta6-pkg): a title that aborts itself never reaches ProcessExit, so write live too.
+		if (message.Contains("thread_wait", StringComparison.Ordinal) || message.Contains("top_wait", StringComparison.Ordinal))
+		{
+			Console.Error.WriteLine($"[PERF][GUEST][LIVE] {message}");
+		}
 	}
 
 	private void WriteGuestSamplerReports(object? sender, EventArgs arguments)

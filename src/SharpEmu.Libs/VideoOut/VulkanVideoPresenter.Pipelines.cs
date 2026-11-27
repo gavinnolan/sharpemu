@@ -1932,6 +1932,7 @@ internal static unsafe partial class VulkanVideoPresenter
         // A linked compile starts only when LinkedCompileAdmission admits it (free commit for its estimate beside
         // the linked compiles already running, one large one at a time). Until then the fallback that serves a pending
         // linked program keeps serving it. Shutdown abandons the ones still waiting.
+        private const long LargeComputeSpirvBytes = 256 * 1024;
         private static readonly LinkedCompileAdmission _linkedCompileAdmission =
             new(SharpEmu.Logging.HostSystemInfo.GetMemoryAvailability);
         private volatile bool _linkedAdmissionClosed;
@@ -2121,9 +2122,12 @@ internal static unsafe partial class VulkanVideoPresenter
                 () =>
                 {
                     ComputeCompileProfile.Record(ComputeCompileProfile.Part.StartDelay, started.StartTimestamp);
-                    // A linked compile first waits for its admission (LinkedCompileAdmission).
-                    var linkedAdmitted = started.Linked && WaitForLinkedAdmission(started.Hash, started.SpirvBytes);
-                    if (started.Linked && !linkedAdmitted)
+                    // A linked compile, or any large one, first waits for its admission (LinkedCompileAdmission): the driver
+                    // needs hundreds of times the module's size while it compiles, and several large compiles at once run
+                    // the host out of memory (NVVM then fails the pipeline).
+                    var gated = started.Linked || started.SpirvBytes >= LargeComputeSpirvBytes;
+                    var linkedAdmitted = gated && WaitForLinkedAdmission(started.Hash, started.SpirvBytes);
+                    if (gated && !linkedAdmitted)
                     {
                         return default;
                     }

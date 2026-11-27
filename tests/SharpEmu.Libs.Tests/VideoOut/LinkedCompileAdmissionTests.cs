@@ -57,9 +57,19 @@ public sealed class LinkedCompileAdmissionTests
     {
         var free = 5 * GiB;
         var admission = WithCommit(() => free);
+        // The first compile always runs, so the game's dispatches never wait for one that cannot start.
+        Assert.Equal(Result.Admitted, admission.Admit(MiB, out _, out _));
         Assert.Equal(Result.Wait, admission.Admit(2 * MiB, out _, out _));
-        free = 6 * GiB;
+        free = 7 * GiB;
         Assert.Equal(Result.Admitted, admission.Admit(2 * MiB, out _, out _));
+    }
+
+    [Fact]
+    public void TheBootPrewarmDoesNotTakeTheFirstCompileWithoutRoom()
+    {
+        var admission = WithCommit(() => GiB);
+        Assert.Equal(Result.Wait, admission.Admit(MiB, out _, out _, Source.BootPrewarm));
+        Assert.Equal(Result.Admitted, admission.Admit(MiB, out _, out _));
     }
 
     // With the free commit unknown, one compile runs at a time.

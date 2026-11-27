@@ -497,8 +497,10 @@ internal static unsafe partial class VulkanVideoPresenter
             // takes only an admission given at once, so none of its threads waits behind the session's, and drops the record
             // otherwise; the background lane (StartLinkedPrewarm) waits for it. The try that releases the admission follows
             // at once.
+            // A large module is admitted the same way: its compile alone can take gigabytes (LargeComputeSpirvBytes).
             var linked = layout!.CallTargetCount != 0;
-            if (linked && !WaitForLinkedAdmission(record.Hash, payload.Length, source))
+            var gated = linked || payload.Length >= LargeComputeSpirvBytes;
+            if (gated && !WaitForLinkedAdmission(record.Hash, payload.Length, source))
             {
                 Interlocked.Increment(ref _shaderPrewarmDroppedLinked);
                 return false;
@@ -507,7 +509,7 @@ internal static unsafe partial class VulkanVideoPresenter
             try
             {
                 // An admission can come after teardown began; a compile that cannot be cancelled must not start then.
-                if (linked && _shaderPrewarmStopping)
+                if (gated && _shaderPrewarmStopping)
                 {
                     return false;
                 }
@@ -546,7 +548,7 @@ internal static unsafe partial class VulkanVideoPresenter
             }
             finally
             {
-                if (linked)
+                if (gated)
                 {
                     ReleaseLinkedAdmission(payload.Length);
                 }

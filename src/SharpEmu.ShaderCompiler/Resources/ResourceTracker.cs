@@ -788,6 +788,14 @@ public sealed partial class ResourceTracker
                     Dwords = Enumerable.Repeat(_graph.Constant(0u), (int)source.DwordCount).ToArray(),
                 };
             }
+            else if (_bindlessNullDescriptors && expected == ScalarValueKind.SamplerHandle && source.Heap is null &&
+                source.CallRecord is null && TryZeroUnevaluableSamplerWords(source, out var partial))
+            {
+                // Opted in with the null descriptors above: GTA VI builds sampler word 3 (the border colour pointer
+                // and type) from a lane value the host cannot evaluate; words 0-2 still say how to filter and
+                // address. That word reads as zero, which leaves a transparent black border colour.
+                source = partial;
+            }
             else
             {
                 throw Failure(
@@ -799,6 +807,23 @@ public sealed partial class ResourceTracker
         }
 
         return InternSource(source);
+    }
+
+    // Only word 3, the border colour pointer and type, may be dropped; a sampler whose filtering or addressing words
+    // the host cannot evaluate is still rejected.
+    private bool TryZeroUnevaluableSamplerWords(DescriptorSource source, out DescriptorSource partial)
+    {
+        partial = source;
+        const int BorderColorWord = 3;
+        if (source.DwordCount != 4 || ValidateSource(source, out var bad) || bad != BorderColorWord)
+        {
+            return false;
+        }
+
+        var dwords = source.Dwords.ToArray();
+        dwords[BorderColorWord] = _graph.Constant(0u);
+        partial = new DescriptorSource { Dwords = dwords };
+        return ValidateSource(partial, out _);
     }
 
     private string DescribeValueShape(ScalarValue value, int depth = 0)

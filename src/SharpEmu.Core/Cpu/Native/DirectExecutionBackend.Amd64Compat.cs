@@ -19,10 +19,15 @@ public sealed partial class DirectExecutionBackend
     // if this offset (or anything before it) were wrong.
     private const int Win64ContextXmm0Offset = 0x1A0;
 
+    // LOCAL DIAGNOSTIC (gta6-pkg, not for PR).
+    private static readonly HashSet<ulong> _diagSkipFaultRips =
+        (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_SKIP_FAULT_RIP") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(part => ulong.Parse(part, System.Globalization.NumberStyles.HexNumber)).ToHashSet();
     private static int _sse4aSoftwareFallbackAnnounced;
     private static long _sse4aInstructionsEmulated;
     private static int _monitorxSoftwareFallbackAnnounced;
     private static long _monitorxInstructionsEmulated;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> _monitorxSites = new();
 
     private unsafe bool TryRecoverAmdCompatInstruction(void* contextRecord, ulong rip)
     {
@@ -58,6 +63,12 @@ public sealed partial class DirectExecutionBackend
         if (opcode[2] == 0xFB)
         {
             Thread.Yield();
+        }
+        else if (_monitorxSites.TryAdd(rip, 0))
+        {
+            // Each wait loop names the cache line it watches once: that is what a stalled loop is waiting for.
+            Console.Error.WriteLine(
+                $"[LOADER][INFO] MONITORX wait site: rip=0x{rip:X16} address=0x{ReadCtxU64(contextRecord, 120):X16}");
         }
 
         WriteCtxU64(contextRecord, CTX_RIP, rip + 3);

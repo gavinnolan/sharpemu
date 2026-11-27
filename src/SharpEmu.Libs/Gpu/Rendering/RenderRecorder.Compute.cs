@@ -98,17 +98,10 @@ internal sealed partial class RenderRecorder
             {
                 using (VideoOut.RenderPhaseProfile.MeasureDetail(VideoOut.RenderPhaseProfile.Phase.DispatchPipeline))
                 {
-                    while (!_pipelines.TryCreateComputePipeline(input, computeProgram.Program, out pipeline))
+                    if (!TryWaitForComputePipeline(input, computeProgram.Program, program, out pipeline))
                     {
-                        using var waitScope = VideoOut.RenderPhaseProfile.MeasureDetail(VideoOut.RenderPhaseProfile.Phase.ComputePipelineWait);
-                        if (_pipelines.GetComputePipelineCompletion(computeProgram.Program) is { } completion)
-                        {
-                            completion.GetAwaiter().GetResult();
-                        }
-                        else
-                        {
-                            Thread.Yield();
-                        }
+                        _host.ResetBindings();
+                        return;
                     }
                 }
 
@@ -123,6 +116,65 @@ internal sealed partial class RenderRecorder
         }
 
         _host.ResetBindings();
+    }
+
+    // How long a dispatch waits for its compute pipeline before it is skipped. A large compute program can take the driver
+    // seconds to compile; a submission that waited for each one in turn would hold the title's frame (and its watchdog)
+    // for the sum of them.
+    private static readonly TimeSpan ComputePipelineWaitBound =
+        Environment.GetEnvironmentVariable("SHARPEMU_DIAG_COMPUTE_WAIT") == "1" // LOCAL DIAGNOSTIC (not for PR)
+            ? TimeSpan.FromDays(1)
+            : TimeSpan.FromMilliseconds(100);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, long> _dispatchesSkippedForCompile = new();
+
+    // False when the pipeline still compiles after the bound: the dispatch is skipped and the compile keeps running for a
+    // later submission.
+    private bool TryWaitForComputePipeline(ComputeInputInfo input, ShaderProgram handle, ShaderProgramInfo program, out PipelineHandle pipeline)
+    {
+        if (_pipelines.TryCreateComputePipeline(input, handle, out pipeline))
+        {
+            return true;
+        }
+
+        var deadline = System.Diagnostics.Stopwatch.GetTimestamp() +
+            (long)(ComputePipelineWaitBound.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+        using (VideoOut.RenderPhaseProfile.MeasureDetail(VideoOut.RenderPhaseProfile.Phase.ComputePipelineWait))
+        {
+            while (!_pipelines.TryCreateComputePipeline(input, handle, out pipeline))
+            {
+                var remaining = deadline - System.Diagnostics.Stopwatch.GetTimestamp();
+                if (remaining <= 0)
+                {
+                    var skipped = _dispatchesSkippedForCompile.AddOrUpdate(program.Hash, 1, static (_, count) => count + 1);
+                    if ((skipped & (skipped - 1)) == 0)
+                    {
+                        Console.Error.WriteLine(
+                            $"[GPU][WARN][COMPUTE_COMPILE] Dispatches are skipped while their compute pipeline compiles: " +
+                            $"hash=0x{program.Hash:X16} skipped={skipped}.");
+                    }
+
+                    return false;
+                }
+
+                if (_pipelines.GetComputePipelineCompletion(handle) is { } completion)
+                {
+                    try
+                    {
+                        completion.Wait(TimeSpan.FromTicks(remaining * TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
+                    }
+                    catch (AggregateException)
+                    {
+                        // A failed compile surfaces where the pipeline is taken.
+                    }
+                }
+                else
+                {
+                    Thread.Yield();
+                }
+            }
+        }
+
+        return true;
     }
 
     private void RecordPreparedDispatch(ResolvedDispatch record, ComputeProgram computeProgram, ComputeInputInfo input, ShaderProgramInfo program,

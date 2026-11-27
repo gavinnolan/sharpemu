@@ -266,9 +266,17 @@ public static class ViewFormatRules
         ToComponentSwizzle(DestinationSelect(swizzle, 2)),
         ToComponentSwizzle(DestinationSelect(swizzle, 3)));
 
+    // The view a storage image of this format is written through when the format itself has no storage support.
+    // A packed 16-bit format is written through a 16-bit view of its class: the texels keep their size, but the shader's
+    // channels are not packed into the guest layout (a known inaccuracy, instead of refusing the dispatch).
     public static Format SrgbStorageFormat(Format imageFormat) => imageFormat switch
     {
         Format.R8G8B8A8Srgb or Format.B8G8R8A8Srgb => Format.R8G8B8A8Unorm,
+        Format.R5G5B5A1UnormPack16 or Format.B5G5R5A1UnormPack16 or Format.A1R5G5B5UnormPack16 or
+            Format.R5G6B5UnormPack16 or Format.B5G6R5UnormPack16 or
+            Format.R4G4B4A4UnormPack16 or Format.B4G4R4A4UnormPack16 => Format.R16Unorm,
+        // A shared-exponent image is written as its raw 32-bit texels.
+        Format.E5B9G9R9UfloatPack32 => Format.R32Uint,
         _ => Format.Undefined,
     };
 

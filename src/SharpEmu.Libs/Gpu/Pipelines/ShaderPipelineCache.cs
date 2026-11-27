@@ -1633,6 +1633,34 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         return handle;
     }
 
+    public bool TryGetGraphicsPipeline(
+        ReadOnlySpan<ColorTargetState> colors,
+        in DepthAttachmentState depth,
+        VertexInputInfo vertexInput,
+        PixelInputInfo? pixelInput,
+        ContextRegisters context,
+        in RenderingState rendering,
+        PrimitiveTopology topology,
+        bool primitiveRestartEnabled,
+        bool disableBlending,
+        ShaderProgram vertexProgram,
+        ShaderProgram pixelProgram,
+        out PipelineHandle handle)
+    {
+        while (!TryCreateGraphicsPipeline(colors, in depth, vertexInput, pixelInput, context, in rendering, topology,
+            primitiveRestartEnabled, disableBlending, vertexProgram, pixelProgram, out handle, out var compiling))
+        {
+            if (compiling is not null)
+            {
+                return false;
+            }
+
+            Thread.Sleep(1);
+        }
+
+        return true;
+    }
+
     // compiling: the description of the compile the host still runs when this returns false.
     private bool TryCreateGraphicsPipeline(
         ReadOnlySpan<ColorTargetState> colors,

@@ -11,6 +11,8 @@ public static class HostWindowInput
 {
     private static readonly object Gate = new();
     private static readonly HashSet<int> PressedKeys = new();
+    // Keys held through the input pipe (HostInputPipe): they reach the pad whether or not the window has focus.
+    private static readonly HashSet<int> ScriptedKeys = new();
     private static bool _focused;
     private static bool _gamepadConnected;
     private static string? _gamepadName;
@@ -30,6 +32,7 @@ public static class HostWindowInput
         }
 
         HostWindowInputSource.Set(Source);
+        HostInputPipe.StartIfRequested();
         Changed?.Invoke();
     }
 
@@ -80,6 +83,17 @@ public static class HostWindowInput
         }
 
         if (changed && down) SystemDialogInput.OnKeyDown(virtualKey);
+        if (changed) Changed?.Invoke();
+    }
+
+    public static void SetScriptedKey(int virtualKey, bool down)
+    {
+        bool changed;
+        lock (Gate)
+        {
+            changed = down ? ScriptedKeys.Add(virtualKey) : ScriptedKeys.Remove(virtualKey);
+        }
+
         if (changed) Changed?.Invoke();
     }
 
@@ -200,7 +214,7 @@ public static class HostWindowInput
             {
                 lock (Gate)
                 {
-                    return _focused;
+                    return _focused || ScriptedKeys.Count != 0;
                 }
             }
         }
@@ -209,7 +223,7 @@ public static class HostWindowInput
         {
             lock (Gate)
             {
-                return PressedKeys.Contains(virtualKey);
+                return PressedKeys.Contains(virtualKey) || ScriptedKeys.Contains(virtualKey);
             }
         }
 

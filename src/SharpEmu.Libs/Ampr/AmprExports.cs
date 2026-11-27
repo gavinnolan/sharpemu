@@ -1072,6 +1072,27 @@ public static partial class AmprExports
             {
                 case 0:
                     {
+                        // A run of reads goes to the disk at once, so the drive is not left with one request at a time.
+                        var batchEnd = next + 1;
+                        while (batchEnd < captured.Order.Length && captured.Order[batchEnd].Kind == 0)
+                        {
+                            batchEnd++;
+                        }
+
+                        if (batchEnd - next > 1 &&
+                            TryRunReadBatch(ctx, captured, next, batchEnd, out var batchResult, out var batchErrorOffset))
+                        {
+                            if (batchResult != (int)OrbisGen2Result.ORBIS_GEN2_OK)
+                            {
+                                executionResult = batchResult;
+                                errorOffset = batchErrorOffset;
+                                return true;
+                            }
+
+                            next = batchEnd - 1;
+                            break;
+                        }
+
                         var readCommand = captured.ReadCommands[commandEntry.Index];
                         var readResult = CompleteReadFileRecord(ctx, captured.CommandBuffer, readCommand);
                         if (readResult != (int)OrbisGen2Result.ORBIS_GEN2_OK)
@@ -1152,6 +1173,74 @@ public static partial class AmprExports
         }
 
         TraceAmpr(ctx, "complete", captured.CommandBuffer, captured.Buffer, captured.WriteOffset);
+        return true;
+    }
+
+    private const int ReadBatchParallelism = 16;
+
+    // Runs the reads Order[first..end) together: the file reads and guest copies in parallel, then the tracing and the
+    // pack directory bookkeeping in command order. Returns false, having done nothing, for a run whose reads depend on
+    // their order (a read at the sequential sentinel, or destinations that overlap); the caller then runs them one by one.
+    // A failed read reports the first failure in command order.
+    private static bool TryRunReadBatch(
+        CpuContext ctx,
+        CapturedCommands captured,
+        int first,
+        int end,
+        out int executionResult,
+        out uint errorOffset)
+    {
+        executionResult = (int)OrbisGen2Result.ORBIS_GEN2_OK;
+        errorOffset = 0;
+        var count = end - first;
+        var commands = new ReadFileCommand[count];
+        var paths = new string[count];
+        for (var i = 0; i < count; i++)
+        {
+            var command = captured.ReadCommands[captured.Order[first + i].Index];
+            if (command.FileOffset == unchecked((ulong)(long)-1) || command.FileOffset > long.MaxValue ||
+                !AmprFileRegistry.TryGetHostPath(command.FileId, out var hostPath))
+            {
+                return false;
+            }
+
+            commands[i] = command;
+            paths[i] = hostPath;
+        }
+
+        var byDestination = commands.Where(static command => command.Size != 0).OrderBy(static command => command.Destination).ToArray();
+        for (var i = 1; i < byDestination.Length; i++)
+        {
+            var previous = byDestination[i - 1];
+            if (previous.Destination + previous.Size > byDestination[i].Destination)
+            {
+                return false;
+            }
+        }
+
+        var results = new int[count];
+        var bytesRead = new ulong[count];
+        Parallel.For(0, count, new ParallelOptions { MaxDegreeOfParallelism = ReadBatchParallelism }, i =>
+        {
+            var command = commands[i];
+            results[i] = TryReadFileToGuestMemory(ctx, paths[i], command.FileOffset, command.Destination, command.Size, out bytesRead[i]);
+        });
+
+        for (var i = 0; i < count; i++)
+        {
+            var command = commands[i];
+            TraceAmprRead(ctx, captured.CommandBuffer, command.FileId, command.Destination, command.Size, command.FileOffset,
+                bytesRead[i], paths[i], results[i]);
+            if (results[i] != (int)OrbisGen2Result.ORBIS_GEN2_OK)
+            {
+                executionResult = results[i];
+                errorOffset = checked((uint)captured.Order[first + i].Offset);
+                return true;
+            }
+
+            PakDirectoryTracker.OnReadCompleted(ctx, command.FileId, command.Destination, command.FileOffset, bytesRead[i]);
+        }
+
         return true;
     }
 
@@ -1657,16 +1746,14 @@ public static partial class AmprExports
 
         lock (state)
         {
-            if (state.Buffer == 0 ||
-                state.WriteOffset > state.Size ||
-                recordSize > state.Size - state.WriteOffset)
+            if (state.Buffer == 0)
             {
                 ReportRefusedCommandBufferRecord(commandBuffer, state, recordSize);
                 return false;
             }
 
             var recordOffset = state.WriteOffset;
-            if (!ctx.Memory.TryWrite(state.Buffer + recordOffset, record))
+            if (!TryStoreRecord(ctx, commandBuffer, state, record))
             {
                 return false;
             }
@@ -1845,7 +1932,7 @@ public static partial class AmprExports
             recordOffset = state.WriteOffset;
         }
 
-        if (!AppendCommandBufferRecord(ctx, commandBuffer, record))
+        if (!AppendCommandBufferRecord(ctx, commandBuffer, record, hostExecuted: true))
         {
             return false;
         }
@@ -1933,6 +2020,8 @@ public static partial class AmprExports
     private static int WaitForAddress(CpuContext ctx, WaitAddressCommand command)
     {
         var spinWait = new SpinWait();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var reportedStall = false;
         while (true)
         {
             if (command.Flush != 0)
@@ -1947,7 +2036,20 @@ public static partial class AmprExports
 
             if (IsWaitConditionSatisfied(value, command.Reference, command.Compare))
             {
+                if (reportedStall)
+                {
+                    Console.Error.WriteLine($"[LOADER][WARN] ampr wait resumed: address=0x{command.Address:X} value=0x{value:X}");
+                }
+
                 return (int)OrbisGen2Result.ORBIS_GEN2_OK;
+            }
+
+            if (!reportedStall && System.Diagnostics.Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(5))
+            {
+                reportedStall = true;
+                Console.Error.WriteLine(
+                    $"[LOADER][WARN] ampr wait stalled >5s: address=0x{command.Address:X} value=0x{value:X} " +
+                    $"reference=0x{command.Reference:X} compare={command.Compare} thread='{Thread.CurrentThread.Name}'");
             }
 
             spinWait.SpinOnce();
@@ -1996,7 +2098,10 @@ public static partial class AmprExports
         return value;
     }
 
-    private static bool AppendCommandBufferRecord(CpuContext ctx, ulong commandBuffer, ReadOnlySpan<byte> record)
+    // A read, counter or AMM command runs from the host-side list, never from its record bytes, so it may spill past the
+    // end of the title's buffer (TryStoreRecord). Other records are read back when they complete and must fit.
+    private static bool AppendCommandBufferRecord(CpuContext ctx, ulong commandBuffer, ReadOnlySpan<byte> record,
+        bool hostExecuted = false)
     {
         if (!TryGetCommandBufferState(ctx, commandBuffer, out _, out _, out var state) || state is null)
         {
@@ -2006,15 +2111,22 @@ public static partial class AmprExports
         var recordSize = (ulong)record.Length;
         lock (state)
         {
-            if (state.Buffer == 0 ||
-                state.WriteOffset > state.Size ||
-                recordSize > state.Size - state.WriteOffset)
+            if (state.Buffer == 0)
             {
                 ReportRefusedCommandBufferRecord(commandBuffer, state, recordSize);
                 return false;
             }
 
-            if (!ctx.Memory.TryWrite(state.Buffer + state.WriteOffset, record))
+            if (hostExecuted)
+            {
+                if (!TryStoreRecord(ctx, commandBuffer, state, record))
+                {
+                    return false;
+                }
+            }
+            else if (state.WriteOffset > state.Size ||
+                     recordSize > state.Size - state.WriteOffset ||
+                     !ctx.Memory.TryWrite(state.Buffer + state.WriteOffset, record))
             {
                 return false;
             }
@@ -2051,6 +2163,35 @@ public static partial class AmprExports
             $"write_address={state.WriteAddressCommands.Count} wait_address={state.WaitAddressCommands.Count} " +
             $"kernel_events={state.KernelEventCommands.Count} amm=[{amm}]");
     }
+
+    // Writes a host-executed record at the buffer's write offset. A title sizes its buffers for the console's I/O: when the
+    // reads of earlier submissions finish later than on the console (a slow host disk), a streaming title keeps appending
+    // to the batch it has not submitted yet and outgrows the buffer. The commands past the end are kept host-side only;
+    // the offset still advances so the title sees every command it appended. Caller holds the state lock.
+    private static bool TryStoreRecord(CpuContext ctx, ulong commandBuffer, CommandBufferState state, ReadOnlySpan<byte> record)
+    {
+        var recordSize = (ulong)record.Length;
+        if (state.WriteOffset <= state.Size && recordSize <= state.Size - state.WriteOffset)
+        {
+            return ctx.Memory.TryWrite(state.Buffer + state.WriteOffset, record);
+        }
+
+        if (state.WriteOffset > uint.MaxValue - recordSize)
+        {
+            return false;
+        }
+
+        if (_overflowedCommandBuffers.TryAdd(commandBuffer, 0))
+        {
+            Console.Error.WriteLine(
+                $"[LOADER][WARN] ampr command buffer outgrew its memory; later commands are kept host-side: " +
+                $"cmd=0x{commandBuffer:X16} size=0x{state.Size:X} commands={state.CommandCount}");
+        }
+
+        return true;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> _overflowedCommandBuffers = new();
 
     private static bool WriteCommandBufferProgress(CpuContext ctx, ulong commandBuffer, CommandBufferState state)
     {

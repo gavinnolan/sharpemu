@@ -182,6 +182,27 @@ public interface IShaderPipelineProvider
         ShaderProgram vertexProgram,
         ShaderProgram pixelProgram);
 
+    // Like CreateGraphicsPipeline, but returns false instead of waiting while the pipeline is still compiling; the draw
+    // that asked is skipped and the compile keeps running for a later frame.
+    bool TryGetGraphicsPipeline(
+        ReadOnlySpan<ColorTargetState> colors,
+        in DepthAttachmentState depth,
+        VertexInputInfo vertexInput,
+        PixelInputInfo? pixelInput,
+        ContextRegisters context,
+        in RenderingState rendering,
+        PrimitiveTopology topology,
+        bool primitiveRestartEnabled,
+        bool disableBlending,
+        ShaderProgram vertexProgram,
+        ShaderProgram pixelProgram,
+        out PipelineHandle handle)
+    {
+        handle = CreateGraphicsPipeline(colors, in depth, vertexInput, pixelInput, context, in rendering, topology,
+            primitiveRestartEnabled, disableBlending, vertexProgram, pixelProgram);
+        return true;
+    }
+
     // The dispatch dimensions are groups, or threads when the initiator counts threads.
     ComputeProgram GetComputeProgram(
         ComputeStageRegisters compute,

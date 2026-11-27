@@ -1934,7 +1934,7 @@ public static partial class Gen5SpirvTranslator
             }
 
             var m0 = LoadS(M0ScalarRegister);
-            if (TryGetMoveRelativeOffsets(instruction.Pc, out var offsets))
+            if (!_indexedVectorFile && TryGetMoveRelativeOffsets(instruction.Pc, out var offsets))
             {
                 return TryEmitBoundedMoveRelative(instruction, destination, m0, offsets, out error);
             }

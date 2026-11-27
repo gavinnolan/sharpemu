@@ -60,6 +60,9 @@ public sealed partial class ShaderResourcePlan
 
     public bool StableImageBindings { get; private set; }
 
+    // Not stable, yet every image fits the host's limits with its own binding: equal descriptors form no group.
+    public bool UngroupedImageBindings { get; private set; }
+
     internal RawReadPrefetchPlan? RawReadPrefetch { get; set; }
     private readonly object _compileGate = new();
     private CompiledResourceEvaluator? _compiledEvaluator;
@@ -300,6 +303,7 @@ public sealed partial class ShaderResourcePlan
         var tracked = ResourceTracker.Track(plan, bindlessNullDescriptors, bindlessHeap, callRecords, preferHeapRecords);
         plan.DescriptorSources = tracked.Sources;
         plan.Info = tracked.Info;
+        plan.Info.NonUniformImageIndexing = bindlessHeap;
         plan.NullBindlessDescriptorPcs = tracked.NullBindlessDescriptorPcs;
         plan.PreferredHeapRecords = preferHeapRecords && bindlessHeap;
         plan.HeapRecords = tracked.HeapRecords;
@@ -398,6 +402,7 @@ public sealed partial class ShaderResourcePlan
 
         plan.WrittenRangeSlotByHandle = writtenSlots;
         plan.StableImageBindings = stableImageLimits.Fits(plan);
+        plan.UngroupedImageBindings = !plan.StableImageBindings && stableImageLimits.FitsEachImage(plan);
         return plan;
     }
 

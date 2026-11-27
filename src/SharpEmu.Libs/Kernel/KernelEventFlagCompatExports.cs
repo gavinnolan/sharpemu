@@ -37,6 +37,10 @@ public static class KernelEventFlagCompatExports
         public ulong Bits { get; set; }
         public int WaitingThreads { get; set; }
         public object Gate { get; } = new();
+        // The last set, for the long-wait report: who normally releases a waiter that is now stuck.
+        public ulong LastSetReturn { get; set; }
+        public ulong LastSetPattern { get; set; }
+        public long LastSetTimestamp { get; set; }
     }
 
     [SysAbiExport(
@@ -139,6 +143,9 @@ public static class KernelEventFlagCompatExports
         lock (state.Gate)
         {
             state.Bits |= pattern;
+            state.LastSetReturn = returnRip;
+            state.LastSetPattern = pattern;
+            state.LastSetTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
             Monitor.PulseAll(state.Gate);
             if (_traceEventFlag) TraceEventFlag($"set handle=0x{handle:X16} pattern=0x{pattern:X16} bits=0x{state.Bits:X16} ret=0x{returnRip:X16}");
         }
@@ -316,10 +323,26 @@ public static class KernelEventFlagCompatExports
                 state.WaitingThreads++;
                 if (_traceEventFlag) TraceEventFlag($"wait-pump handle=0x{handle:X16} pattern=0x{pattern:X16} waiters={state.WaitingThreads} guest_thread=0x{currentGuestThread:X16} fiber=0x{currentFiber:X16} managed={managedThread} ret=0x{returnRip:X16}");
                 var releaseWaiter = true;
+                var pumpStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+                var reportedLongWait = false;
                 try
                 {
                     while (true)
                     {
+                        // A host-thread waiter blocked for over 20 s is reported once: a title whose own watchdog aborts
+                        // leaves no other trace of the flag its main thread waited on.
+                        if (!reportedLongWait && System.Diagnostics.Stopwatch.GetElapsedTime(pumpStarted) > TimeSpan.FromSeconds(20))
+                        {
+                            reportedLongWait = true;
+                            var lastSet = state.LastSetTimestamp == 0
+                                ? "never"
+                                : $"pattern=0x{state.LastSetPattern:X} ret=0x{state.LastSetReturn:X} " +
+                                  $"{System.Diagnostics.Stopwatch.GetElapsedTime(state.LastSetTimestamp).TotalSeconds:F0}s ago";
+                            Console.Error.WriteLine(
+                                $"[LOADER][WARN] event flag wait blocked >20s: handle=0x{handle:X} name='{state.Name}' " +
+                                $"pattern=0x{pattern:X} mode=0x{waitMode:X} bits=0x{state.Bits:X} ret=0x{returnRip:X} last_set=[{lastSet}]");
+                        }
+
                         Monitor.Exit(state.Gate);
                         try
                         {
@@ -334,6 +357,12 @@ public static class KernelEventFlagCompatExports
                         {
                             state.WaitingThreads = Math.Max(0, state.WaitingThreads - 1);
                             releaseWaiter = false;
+                            if (reportedLongWait)
+                            {
+                                Console.Error.WriteLine(
+                                    $"[LOADER][WARN] event flag wait resumed after {System.Diagnostics.Stopwatch.GetElapsedTime(pumpStarted).TotalSeconds:F0}s: " +
+                                    $"handle=0x{handle:X} ret=0x{returnRip:X}");
+                            }
                             if (_traceEventFlag) TraceEventFlag($"wait-wake handle=0x{handle:X16} pattern=0x{pattern:X16} bits=0x{state.Bits:X16} waiters={state.WaitingThreads} ret=0x{returnRip:X16}");
                             return SetReturn(ctx, pumpedWaitResult);
                         }

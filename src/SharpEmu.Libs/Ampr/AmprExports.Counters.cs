@@ -243,9 +243,26 @@ public static partial class AmprExports
     private static void WaitForCounter(CounterCommand command)
     {
         var spinWait = new SpinWait();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var reportedStall = false;
         while (!IsCounterWaitMet(command))
         {
+            if (!reportedStall && System.Diagnostics.Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(5))
+            {
+                reportedStall = true;
+                Console.Error.WriteLine(
+                    $"[LOADER][WARN] ampr wait stalled >5s: counter=0x{command.Counter:X} " +
+                    $"value=0x{ReadCounter(command.Counter, command.Access):X} reference=0x{command.Value:X} " +
+                    $"compare={command.Operation} thread='{Thread.CurrentThread.Name}' queued:{DescribeQueuedCounterCommands()}");
+            }
+
             spinWait.SpinOnce();
+        }
+
+        if (reportedStall)
+        {
+            Console.Error.WriteLine(
+                $"[LOADER][WARN] ampr wait resumed: counter=0x{command.Counter:X} value=0x{ReadCounter(command.Counter, command.Access):X}");
         }
     }
 
@@ -275,7 +292,7 @@ public static partial class AmprExports
             command.RecordOffset = state.WriteOffset;
         }
 
-        if (!AppendCommandBufferRecord(ctx, commandBuffer, record))
+        if (!AppendCommandBufferRecord(ctx, commandBuffer, record, hostExecuted: true))
         {
             return false;
         }

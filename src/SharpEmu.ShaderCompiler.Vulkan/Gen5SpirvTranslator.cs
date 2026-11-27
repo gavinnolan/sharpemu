@@ -4559,7 +4559,16 @@ public static partial class Gen5SpirvTranslator
                     return true;
                 }
 
-                // A store through such a descriptor is dropped, as a store through a null V# is.
+                // A formatted store has no such fallback. The runtime V# sits in its SGPRs when the store runs, as on
+                // the hardware, so the store reads it there and goes through the device-address table, which every
+                // runtime descriptor's program binds.
+                if (instruction.Opcode.StartsWith("BufferStoreFormat", StringComparison.Ordinal) &&
+                    !instruction.Opcode.Contains("D16", StringComparison.Ordinal) && _pageTable != 0)
+                {
+                    return TryEmitDeviceDescriptorBufferMemory(instruction, control, out error);
+                }
+
+                // Any other store through such a descriptor is dropped, as a store through a null V# is.
                 if (instruction.Opcode.StartsWith("BufferStore", StringComparison.Ordinal))
                 {
                     return true;

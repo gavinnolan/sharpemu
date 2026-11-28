@@ -7355,7 +7355,11 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 			return nid is
 				"Op8TBGY5KHg" or // pthread_cond_wait
 				"27bAgiJmOh0" or // pthread_cond_timedwait
+				"WKAXJ4XBPQ4" or // scePthreadCondWait
+				"BmMjYxmew1w" or // scePthreadCondTimedwait
 				"fzyMKs9kim0" or // sceKernelWaitEqueue
+				"Zxa0VhQVTsk" or // sceKernelWaitSema: a frame the GPU side takes longer than the watchdog to render
+				"JTvBflhYazQ" or // sceKernelWaitEventFlag
 				"Vo5V8KAwCmk";   // sceSystemServiceHideSplashScreen: held while the shader prewarm runs
 		}
 
@@ -7385,6 +7389,7 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 					"WKAXJ4XBPQ4" or // scePthreadCondWait
 					"BmMjYxmew1w" or // scePthreadCondTimedwait
 					"fzyMKs9kim0" or // sceKernelWaitEqueue
+					"JTvBflhYazQ" or // sceKernelWaitEventFlag
 					"Zxa0VhQVTsk"))  // sceKernelWaitSema
 				{
 					return false;

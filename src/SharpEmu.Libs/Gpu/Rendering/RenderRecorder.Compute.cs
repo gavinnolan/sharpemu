@@ -59,6 +59,15 @@ internal sealed partial class RenderRecorder
         }
         var input = computeProgram.Input;
         var program = input.Stage.Program!;
+        if (DiagSkipComputeHashes.Contains(program.Hash))
+        {
+            // LOCAL DIAGNOSTIC (not for PR): SHARPEMU_DIAG_SKIP_COMPUTE_HASH drops every dispatch of the listed programs.
+            if (Interlocked.Increment(ref _diagSkippedComputes) is 1 or 100 or 10000)
+                Console.Error.WriteLine($"[GPU][WARN] DIAG skipped compute dispatch hash=0x{program.Hash:X16} count={_diagSkippedComputes}");
+            _host.ResetBindings();
+            return;
+        }
+
         if (record.IndirectArgumentsAddress == 0)
         {
             bool consumed;
@@ -215,7 +224,12 @@ internal sealed partial class RenderRecorder
             using var threadDispatch = record.GpuThreadCounts
                 ? _host.PrepareThreadDispatch(arguments ?? throw _host.Fatal("GPU thread counts have no prepared arguments."),
                     bindings, [input.ThreadsX, input.ThreadsY, input.ThreadsZ], GroupAxisOrder(input))
-                : null;
+                : ClampIndirectDispatch && arguments is { PreparesOnGpu: true } && _host.ResolvesIndirectThreadDispatchOnGpu && input.Stage.Program?.Bindings is not { UsesDispatchThreadLimits: true }
+                    // Group counts a shader wrote go through the same pass with one thread per group, which caps each
+                    // axis at the device's group-count limit: Vulkan leaves larger counts undefined, and garbage counts
+                    // (a skipped or wrong producer) otherwise launch billions of groups until the OS resets the GPU.
+                    ? _host.PrepareThreadDispatch(arguments, bindings, [1u, 1u, 1u], GroupAxisOrder(input))
+                    : null;
             Span<IPreparedBindings> stages = [bindings];
             _host.CommitBindings(PipelineBindPoint.Compute, in pipeline, stages);
             var chain = _dispatchChain ??= new DispatchChain();
@@ -480,6 +494,17 @@ internal sealed partial class RenderRecorder
         arguments is not null
             ? _host.TryDispatchIndirect(arguments, GroupAxisOrder(input))
             : _host.TryDispatchIndirect(record.IndirectArgumentsAddress, GroupAxisOrder(input));
+
+    private static readonly HashSet<ulong> DiagSkipComputeHashes =
+        (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_SKIP_COMPUTE_HASH") ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(text => Convert.ToUInt64(text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? text[2..] : text, 16))
+            .ToHashSet();
+    private static long _diagSkippedComputes;
+
+    // SHARPEMU_CLAMP_INDIRECT_DISPATCH=0 sends GPU-written group counts to vkCmdDispatchIndirect unclamped.
+    private static readonly bool ClampIndirectDispatch =
+        Environment.GetEnvironmentVariable("SHARPEMU_CLAMP_INDIRECT_DISPATCH") != "0";
 
     private static int[] GroupAxisOrder(ComputeInputInfo input) =>
         Gen5SpirvTranslator.ComputeGroupAxisOrder(input.ThreadsX, input.ThreadsY, input.ThreadsZ, input.GroupIdX, input.GroupIdY, input.GroupIdZ);

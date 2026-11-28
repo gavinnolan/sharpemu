@@ -228,13 +228,25 @@ internal static unsafe class DeviceFaultReport
             for (var index = 0; index < data.Length; index++) data[index].SType = StructureType.CheckpointDataNV;
             fixed (CheckpointDataNV* pointer = data) get(queue, &count, pointer);
             report.AppendLine($"[GPU][FAULT] checkpoints queue=0x{queue.Handle:X} count={count} newest_recorded={newest}");
+            var oldest = long.MaxValue;
             for (var index = 0; index < count; index++)
             {
                 var sequence = (long)data[index].PCheckpointMarker;
+                oldest = Math.Min(oldest, sequence);
                 var record = CheckpointRecords[(int)(sequence & (CheckpointRing - 1))];
                 report.AppendLine(
                     $"[GPU][FAULT]   stage={data[index].Stage} seq={sequence} kind={record.Kind} a=0x{record.First:X16} b=0x{record.Second:X16}" +
                     (newest - sequence >= CheckpointRing ? " (ring overwritten)" : string.Empty));
+            }
+
+            // The records around the stall: the pipeline bound before the last completed marker owns the work in flight.
+            if (count != 0 && oldest != long.MaxValue)
+            {
+                for (var sequence = Math.Max(1, oldest - 8); sequence <= Math.Min(newest, oldest + 4); sequence++)
+                {
+                    var record = CheckpointRecords[(int)(sequence & (CheckpointRing - 1))];
+                    report.AppendLine($"[GPU][FAULT]   ring seq={sequence} kind={record.Kind} a=0x{record.First:X16} b=0x{record.Second:X16}");
+                }
             }
         }
     }

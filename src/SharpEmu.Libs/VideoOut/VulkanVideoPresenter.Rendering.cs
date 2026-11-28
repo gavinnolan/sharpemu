@@ -1650,6 +1650,8 @@ internal static unsafe partial class VulkanVideoPresenter
             using var profileScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.DrawRecording);
             var command = BeginBatchedGuestCommands();
             _gpuCommandProfile?.WriteMarker(command, VulkanCommandProfile.IntervalKind.Preparation);
+            if (SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointsRequested)
+                SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Checkpoint(command, 'd', groupsX | (ulong)groupsY << 32, groupsZ);
             using (RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.VulkanCommands))
             {
                 _vk.CmdDispatch(command, groupsX, groupsY, groupsZ);
@@ -1696,6 +1698,8 @@ internal static unsafe partial class VulkanVideoPresenter
             var permuted = physicalAxisOfLogical is not [0, 1, 2];
             var permutedArguments = permuted ? UploadTransient(stackalloc byte[3 * sizeof(uint)], 16) : default;
             var command = BeginBatchedGuestCommands();
+            if (SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointsRequested)
+                SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Checkpoint(command, 'i', buffer.Handle, offset);
             var barrier = new BufferMemoryBarrier2
             {
                 SType = StructureType.BufferMemoryBarrier2,

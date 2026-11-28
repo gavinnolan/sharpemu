@@ -23,6 +23,10 @@ public interface IThreadDispatch : IDisposable
 public interface IIndirectDispatchArguments : IDisposable
 {
     void Rebind();
+
+    // Whether the host can run a GPU pass over these arguments before the dispatch (PrepareThreadDispatch); a render
+    // worker's slice arguments cannot.
+    bool PreparesOnGpu => true;
 }
 
 // The packet arguments of a draw the host keeps until the next flip.

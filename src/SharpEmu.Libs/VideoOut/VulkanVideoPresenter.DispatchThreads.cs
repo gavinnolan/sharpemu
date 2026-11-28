@@ -73,6 +73,8 @@ internal static unsafe partial class VulkanVideoPresenter
         {
             public ulong Address => address;
 
+            public bool PreparesOnGpu => false;
+
             public void Rebind()
             {
             }

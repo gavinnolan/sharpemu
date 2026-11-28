@@ -223,7 +223,7 @@ internal sealed partial class RenderRecorder
             // recorded before this dispatch's bindings and outside its checked window.
             using var threadDispatch = record.GpuThreadCounts
                 ? _host.PrepareThreadDispatch(arguments ?? throw _host.Fatal("GPU thread counts have no prepared arguments."),
-                    bindings, [input.ThreadsX, input.ThreadsY, input.ThreadsZ], GroupAxisOrder(input))
+                    bindings, [input.ThreadsX, input.ThreadsY, input.ThreadsZ], GroupAxisOrder(input), dropOverLimit: ClampIndirectDispatch)
                 : ClampIndirectDispatch && arguments is { PreparesOnGpu: true } && _host.ResolvesIndirectThreadDispatchOnGpu && input.Stage.Program?.Bindings is not { UsesDispatchThreadLimits: true }
                     // Group counts a shader wrote go through the same pass with one thread per group. A count past the
                     // device's group-count limit (undefined in Vulkan) is garbage from a skipped or wrong producer, so the

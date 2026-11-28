@@ -92,6 +92,14 @@ public static class SpirvDispatchThreads
             groups[axis] = Select(axisOver, limit, groups[axis]);
         }
 
+        // A total past 2^24 groups is garbage too: one axis may allow ~2^31 groups (NVIDIA's X limit), and a garbage count
+        // under it still runs for hours. Counted in float, which holds the product without overflow.
+        var floatType = module.TypeFloat(32);
+        uint AsFloat(uint value) => module.AddInstruction(SpirvOp.ConvertUToF, floatType, value);
+        var total = module.AddInstruction(SpirvOp.FMul, floatType,
+            module.AddInstruction(SpirvOp.FMul, floatType, AsFloat(groups[0]), AsFloat(groups[1])), AsFloat(groups[2]));
+        over = module.AddInstruction(SpirvOp.LogicalOr, boolType, over,
+            module.AddInstruction(SpirvOp.FOrdGreaterThan, boolType, total, module.Constant(floatType, BitConverter.SingleToUInt32Bits(16777216f))));
         var dropOver = module.AddInstruction(SpirvOp.LogicalAnd, boolType,
             Compare(SpirvOp.INotEqual, LoadParameter(11), Constant(0)), over);
         var launchNothing = module.AddInstruction(SpirvOp.LogicalOr, boolType, empty, dropOver);

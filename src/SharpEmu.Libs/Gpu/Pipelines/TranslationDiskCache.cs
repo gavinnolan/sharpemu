@@ -85,6 +85,8 @@ internal static class TranslationDiskCache
     ];
     private static readonly bool AddressInKey = Variables.Any(static variable => AddressSelectsTranslation(variable.Name));
     private static readonly object WriteLock = new();
+    private const int LoggedMissBytes = 256 * 1024;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> MissParts = new();
     private static volatile string? _folder;
     private static volatile string? _stamp;
     private static long _countedBytes = -1;
@@ -190,7 +192,15 @@ internal static class TranslationDiskCache
             }
 
             var bytes = stream.GetBuffer().AsSpan(0, (int)stream.Length);
-            return Convert.ToHexString(SHA256.HashData(bytes));
+            var key = Convert.ToHexString(SHA256.HashData(bytes));
+            MissParts[key] = $"hash=0x{programKey.Hash:X16} static={Digest(programKey.StaticState)} udbase={userDataBase} " +
+                $"push={pushDataCursor} spec={Digest(JsonSerializer.Serialize(specialization, Json))} " +
+                $"program={Digest(request.Program)} " + string.Join(' ', RequestProperties.Select(property =>
+                {
+                    var value = property.GetValue(request);
+                    return $"{property.Name}={Digest(value is null ? "null" : JsonSerializer.Serialize(value, value.GetType(), Json))}";
+                }));
+            return key;
         }
         catch (Exception error)
         {
@@ -202,6 +212,22 @@ internal static class TranslationDiskCache
 
             return null;
         }
+    }
+
+    private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..8];
+
+    private static string Digest(uint[] words)
+    {
+        var bytes = new byte[words.Length * 4];
+        Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length);
+        return Convert.ToHexString(SHA256.HashData(bytes))[..8];
+    }
+
+    private static string Digest(Gen5ShaderProgram program)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new BinaryWriter(stream, Encoding.UTF8, true)) WriteProgram(writer, program);
+        return Convert.ToHexString(SHA256.HashData(stream.GetBuffer().AsSpan(0, (int)stream.Length)))[..8];
     }
 
     private static void WriteProgram(BinaryWriter writer, Gen5ShaderProgram program)
@@ -257,9 +283,17 @@ internal static class TranslationDiskCache
             return true;
         }
 
+        MissParts.TryRemove(key, out var parts);
         if (!compiler.TryCompileProgram(request, out compiled, out error) || compiled is null)
         {
             return false;
+        }
+
+        // A large program translated again (not taken from disk): each key part's digest, so two sessions' lines for
+        // one hash show which part differs.
+        if (compiled.Payload.Length >= LoggedMissBytes && parts is not null)
+        {
+            Console.Error.WriteLine($"[PERF][TRANSLATION_CACHE] miss spirv_bytes={compiled.Payload.Length} {parts}");
         }
 
         Store(key, compiled);

@@ -29,7 +29,7 @@ internal static unsafe partial class VulkanVideoPresenter
         }
 
         public IThreadDispatch PrepareThreadDispatch(IIndirectDispatchArguments arguments, IPreparedBindings bindings, ReadOnlySpan<uint> groupSize,
-            ReadOnlySpan<int> physicalAxis)
+            ReadOnlySpan<int> physicalAxis, bool dropOverLimit = false)
         {
             if (_worker)
             {
@@ -54,7 +54,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
             var retained = (PreparedDispatchArguments)arguments;
             var pipeline = _presenter._dispatchThreadsPipeline ??= new DispatchThreadsPipeline(_deviceInfo);
-            var resources = pipeline.Prepare(_scheduler, retained.Use(), limits, groupSize, physicalAxis);
+            var resources = pipeline.Prepare(_scheduler, retained.Use(), limits, groupSize, physicalAxis, dropOverLimit);
             var dispatch = new ThreadDispatch(this, resources);
             try
             {

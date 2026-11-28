@@ -11,8 +11,9 @@ public static class SpirvDispatchThreads
 {
     // [0] the arguments' word in binding 0; per logical axis i: [1 + i] the group size, [4 + i] the axis in binding 1
     // (the pipeline's physical axis), [8 + i] the device's group limit on that axis; [7] the limits' word in binding 2, or
-    // NoLimits.
-    public const uint PushWordCount = 11;
+    // NoLimits; [11] nonzero when a count past the device limit on any axis means garbage and launches nothing instead of
+    // the limit (group counts a shader wrote: a capped garbage count can still be billions of groups).
+    public const uint PushWordCount = 12;
     public const uint NoLimits = uint.MaxValue;
 
     public static byte[] Create()
@@ -76,17 +77,28 @@ public static class SpirvDispatchThreads
             module.AddInstruction(SpirvOp.LogicalOr, boolType,
                 Compare(SpirvOp.IEqual, threads[0], Constant(0)), Compare(SpirvOp.IEqual, threads[1], Constant(0))),
             Compare(SpirvOp.IEqual, threads[2], Constant(0)));
+        var groups = new uint[3];
+        var over = module.ConstantBool(false);
         for (uint axis = 0; axis < 3; axis++)
         {
             var size = LoadParameter(1 + axis);
             size = Select(Compare(SpirvOp.IEqual, size, Constant(0)), Constant(1), size);
             // (threads - 1) / size + 1 rounds up without overflow; a zero count was handled above.
-            var groups = Operation(SpirvOp.IAdd, Operation(SpirvOp.UDiv,
+            groups[axis] = Operation(SpirvOp.IAdd, Operation(SpirvOp.UDiv,
                 Operation(SpirvOp.ISub, threads[axis], Constant(1)), size), Constant(1));
             var limit = LoadParameter(8 + axis);
-            groups = Select(Compare(SpirvOp.UGreaterThan, groups, limit), limit, groups);
+            var axisOver = Compare(SpirvOp.UGreaterThan, groups[axis], limit);
+            over = module.AddInstruction(SpirvOp.LogicalOr, boolType, over, axisOver);
+            groups[axis] = Select(axisOver, limit, groups[axis]);
+        }
+
+        var dropOver = module.AddInstruction(SpirvOp.LogicalAnd, boolType,
+            Compare(SpirvOp.INotEqual, LoadParameter(11), Constant(0)), over);
+        var launchNothing = module.AddInstruction(SpirvOp.LogicalOr, boolType, empty, dropOver);
+        for (uint axis = 0; axis < 3; axis++)
+        {
             var output = LoadParameter(4 + axis);
-            module.AddStatement(SpirvOp.Store, Pointer(1, output), Select(empty, Constant(0), groups));
+            module.AddStatement(SpirvOp.Store, Pointer(1, output), Select(launchNothing, Constant(0), groups[axis]));
         }
 
         var limitsWord = LoadParameter(7);

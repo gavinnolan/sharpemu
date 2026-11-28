@@ -86,8 +86,8 @@ internal sealed unsafe class DispatchThreadsPipeline : IDisposable
     // groupSize and physicalAxis are per logical axis; the groups land in the pipeline's physical axis order. Without
     // limits the shader writes none, and the arguments fill the unused binding.
     public PreparedDispatch Prepare(SubmissionScheduler scheduler, BufferBinding arguments, BufferBinding? limits,
-        ReadOnlySpan<uint> groupSize, ReadOnlySpan<int> physicalAxis) =>
-        new(this, scheduler, arguments, limits, groupSize, physicalAxis);
+        ReadOnlySpan<uint> groupSize, ReadOnlySpan<int> physicalAxis, bool dropOverLimit = false) =>
+        new(this, scheduler, arguments, limits, groupSize, physicalAxis, dropOverLimit);
 
     private GpuBuffer RentGroups(SubmissionScheduler scheduler)
     {
@@ -141,7 +141,7 @@ internal sealed unsafe class DispatchThreadsPipeline : IDisposable
         private DescriptorSet _set;
 
         internal PreparedDispatch(DispatchThreadsPipeline owner, SubmissionScheduler scheduler, BufferBinding arguments,
-            BufferBinding? limits, ReadOnlySpan<uint> groupSize, ReadOnlySpan<int> physicalAxis)
+            BufferBinding? limits, ReadOnlySpan<uint> groupSize, ReadOnlySpan<int> physicalAxis, bool dropOverLimit = false)
         {
             _owner = owner;
             if (groupSize.Length != 3 || physicalAxis.Length != 3)
@@ -180,6 +180,7 @@ internal sealed unsafe class DispatchThreadsPipeline : IDisposable
                     _push[4 + axis] = (uint)physicalAxis[axis];
                     _push[8 + axis] = physicalLimit[physicalAxis[axis]];
                 }
+                _push[11] = dropOverLimit ? 1u : 0u;
                 _push[7] = limits is null
                     ? SpirvDispatchThreads.NoLimits
                     : checked((uint)((limitsBinding.Offset - limitsBase) / sizeof(uint)));

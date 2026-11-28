@@ -225,10 +225,10 @@ internal sealed partial class RenderRecorder
                 ? _host.PrepareThreadDispatch(arguments ?? throw _host.Fatal("GPU thread counts have no prepared arguments."),
                     bindings, [input.ThreadsX, input.ThreadsY, input.ThreadsZ], GroupAxisOrder(input))
                 : ClampIndirectDispatch && arguments is { PreparesOnGpu: true } && _host.ResolvesIndirectThreadDispatchOnGpu && input.Stage.Program?.Bindings is not { UsesDispatchThreadLimits: true }
-                    // Group counts a shader wrote go through the same pass with one thread per group, which caps each
-                    // axis at the device's group-count limit: Vulkan leaves larger counts undefined, and garbage counts
-                    // (a skipped or wrong producer) otherwise launch billions of groups until the OS resets the GPU.
-                    ? _host.PrepareThreadDispatch(arguments, bindings, [1u, 1u, 1u], GroupAxisOrder(input))
+                    // Group counts a shader wrote go through the same pass with one thread per group. A count past the
+                    // device's group-count limit (undefined in Vulkan) is garbage from a skipped or wrong producer, so the
+                    // dispatch launches nothing: capped, it could still be billions of groups the GPU never finishes.
+                    ? _host.PrepareThreadDispatch(arguments, bindings, [1u, 1u, 1u], GroupAxisOrder(input), dropOverLimit: true)
                     : null;
             Span<IPreparedBindings> stages = [bindings];
             _host.CommitBindings(PipelineBindPoint.Compute, in pipeline, stages);

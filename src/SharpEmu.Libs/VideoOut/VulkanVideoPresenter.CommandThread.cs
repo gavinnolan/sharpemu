@@ -363,6 +363,11 @@ internal static partial class VulkanVideoPresenter
             return item.Sequence;
         }
 
+        // LOCAL EXPERIMENT (SHARPEMU_PENDING_RANGE_LAST_WRITER=1): wait only for the range's last queued writer instead of
+        // every queued item. Off by default: RenderHostDeviceTests.SliceCarry* shows later items can still matter.
+        private static readonly bool PendingRangeDrainAll =
+            Environment.GetEnvironmentVariable("SHARPEMU_PENDING_RANGE_LAST_WRITER") != "1";
+
         // Runs every queued item when one of them is a fill or copy into this range.
         public void WaitForPendingRange(ulong address, ulong size)
         {
@@ -372,7 +377,14 @@ internal static partial class VulkanVideoPresenter
             }
 
             var started = Diagnostics.CommandThreadTally.Enabled ? Stopwatch.GetTimestamp() : 0;
-            Run(static () => { });
+            if (PendingRangeDrainAll)
+            {
+                Run(static () => { });
+            }
+            else
+            {
+                WaitPending(LastPendingWriter(address, size, pending.Sequence));
+            }
             if (started != 0)
             {
                 Diagnostics.CommandThreadTally.NoteRangeWait(Stopwatch.GetTimestamp() - started, RangeBucket(pending));
@@ -411,6 +423,20 @@ internal static partial class VulkanVideoPresenter
             RangeKind.Copy => pending.RangeSize <= SmallTransferBytes ? 2 : 3,
             _ => 4,
         };
+
+        private long LastPendingWriter(ulong address, ulong size, long first)
+        {
+            var last = first;
+            foreach (var pending in _pendingRangeSnapshot)
+            {
+                if (!pending.Done && address < pending.Address + pending.RangeSize && pending.Address < address + size)
+                {
+                    last = Math.Max(last, pending.Sequence);
+                }
+            }
+
+            return last;
+        }
 
         private bool TryFindPendingRange(ulong address, ulong size, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out Item? found)
         {

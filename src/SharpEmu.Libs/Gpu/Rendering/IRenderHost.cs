@@ -279,7 +279,7 @@ public interface IRenderHost
     // after final owner stabilization and before bindings are committed. Dispose the result even if the consumer fails.
     // groupSize and physicalAxis are per logical axis.
     IThreadDispatch PrepareThreadDispatch(IIndirectDispatchArguments arguments, IPreparedBindings bindings, ReadOnlySpan<uint> groupSize,
-        ReadOnlySpan<int> physicalAxis) =>
+        ReadOnlySpan<int> physicalAxis, bool dropOverLimit = false) =>
         throw new NotSupportedException("The render host does not compute thread dispatch groups on the GPU.");
 
     // Orders the buffer writes of the given shader stages before every later access.

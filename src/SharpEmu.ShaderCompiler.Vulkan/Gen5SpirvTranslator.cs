@@ -2608,6 +2608,7 @@ public static partial class Gen5SpirvTranslator
                 again = _module.AddInstruction(SpirvOp.LogicalAnd, _boolType, again, withinLimit);
             }
 
+            again = WithinLoopBudget(again);
             _module.AddStatement(SpirvOp.BranchConditional, again, headerLabel, mergeLabel);
             _module.AddLabel(mergeLabel);
             return true;
@@ -2794,6 +2795,7 @@ public static partial class Gen5SpirvTranslator
                 again = _module.AddInstruction(SpirvOp.LogicalAnd, _boolType, again, withinLimit);
             }
 
+            again = WithinLoopBudget(again);
             _module.AddStatement(SpirvOp.BranchConditional, again, loopHeader, loopMerge);
             _module.AddLabel(loopMerge);
             if (singleBlock)
@@ -10170,6 +10172,38 @@ public static partial class Gen5SpirvTranslator
             }
 
             return _iterationGuard;
+        }
+
+        // SHARPEMU_SHADER_LOOP_BUDGET (default 1048576; 0 turns it off): every loop back edge of an invocation also counts
+        // against one shared budget that no loop entry resets. The per-loop guard bounds each loop alone, so nested loops
+        // multiply their limits (three levels of 100000 never end in practice) and a mistranslated or garbage-driven nest
+        // runs until the OS resets the GPU. Past the budget every loop of the invocation exits at its next back edge: the
+        // effect may be wrong for that invocation, but the device survives.
+        private static readonly uint _loopBudget =
+            uint.TryParse(Environment.GetEnvironmentVariable("SHARPEMU_SHADER_LOOP_BUDGET"), out var budget) ? budget : 1u << 20;
+
+        private uint _loopBudgetCounter;
+
+        // The back-edge condition with the invocation's shared loop budget applied.
+        private uint WithinLoopBudget(uint again)
+        {
+            if (_loopBudget == 0)
+            {
+                return again;
+            }
+
+            if (_loopBudgetCounter == 0)
+            {
+                _loopBudgetCounter = _module.AddGlobalVariable(
+                    _privateUintPointer, SpirvStorageClass.Private, _module.Constant(_uintType, 0));
+                _interfaces.Add(_loopBudgetCounter);
+                _module.AddName(_loopBudgetCounter, "loopBudget");
+            }
+
+            var spent = IAdd(Load(_uintType, _loopBudgetCounter), UInt(1));
+            Store(_loopBudgetCounter, spent);
+            return _module.AddInstruction(SpirvOp.LogicalAnd, _boolType, again,
+                _module.AddInstruction(SpirvOp.ULessThan, _boolType, spent, UInt(_loopBudget)));
         }
 
         // One counter per loop, declared on first use and stored 0 on entry by the caller.

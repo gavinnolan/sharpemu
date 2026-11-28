@@ -18,7 +18,14 @@ internal sealed class LinkedCompileAdmission(Func<HostMemoryAvailability> readMe
     internal enum Source { Demand, BootPrewarm, BackgroundPrewarm }
 
     internal const long BytesPerSpirvByte = 700;
-    internal const long MarginBytes = 4L << 30;
+    // SHARPEMU_LINKED_COMPILE_MARGIN_GB (default 4): the free commit kept beside running linked compiles. A 2 MB module
+    // peaked near 1 GB in NVIDIA's compiler on a 32 GB host, so the default keeps the world-start compiles nearly serial
+    // there; a smaller margin lets several run at once.
+    internal static readonly long MarginBytes =
+        double.TryParse(Environment.GetEnvironmentVariable("SHARPEMU_LINKED_COMPILE_MARGIN_GB"),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var gb) && gb >= 0
+            ? (long)(gb * (1L << 30))
+            : 4L << 30;
 
     private readonly object _gate = new();
     private long _reserved;

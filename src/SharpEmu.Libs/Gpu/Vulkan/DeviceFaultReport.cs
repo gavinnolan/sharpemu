@@ -47,7 +47,7 @@ internal static unsafe class DeviceFaultReport
     {
         if (!Requested || deviceAddress == 0 || !Buffers.TryRemove(deviceAddress, out var buffer)) return;
         Released.Enqueue((deviceAddress, buffer.Size, buffer.Usage, buffer.CpuAddress, buffer.Created, Interlocked.Increment(ref _sequence)));
-        while (Released.Count > 4096 && Released.TryDequeue(out _))
+        while (Released.Count > 65536 && Released.TryDequeue(out _))
         {
         }
     }
@@ -213,6 +213,16 @@ internal static unsafe class DeviceFaultReport
         var sequence = Interlocked.Increment(ref _checkpointSequence);
         CheckpointRecords[(int)(sequence & (CheckpointRing - 1))] = (kind, first, second);
         set(command, (void*)sequence);
+    }
+
+    internal static void WriteCheckpointsNow()
+    {
+        var report = new System.Text.StringBuilder();
+        report.AppendLine($"[GPU][FAULT] live checkpoint dump at {DateTime.Now:HH:mm:ss}");
+        try { WriteCheckpoints(report); }
+        catch (Exception exception) { report.AppendLine($"[GPU][FAULT] live dump failed: {exception.Message}"); }
+        Console.Error.Write(report.ToString());
+        Console.Error.Flush();
     }
 
     private static void WriteCheckpoints(System.Text.StringBuilder report)

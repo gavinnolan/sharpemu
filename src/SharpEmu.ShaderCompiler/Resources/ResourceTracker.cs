@@ -677,49 +677,128 @@ public sealed partial class ResourceTracker
 
     // A value that a loop recomputes from memory it read on the previous iteration (a
     // pointer walk) differs per iteration even when its phis look structurally invariant.
+    // Whether a value depends on a loop phi that reaches itself again below a memory read. Handles ask this of the same
+    // values over and over (IsHostBufferHandle), and every walk allocated its own sets: on a large program the walks
+    // produced gigabytes of garbage a second during the background prewarm. A value's answer and a phi's answer never
+    // change while the tracker runs, so both are kept, and the walks reuse their collections.
+    private readonly Dictionary<ScalarValue, bool> _loopCarriedReads = [];
+    private readonly Dictionary<ScalarValue, bool> _phiCarriesRead = [];
+    private readonly Stack<ScalarValue> _walkPending = new();
+    private readonly HashSet<ScalarValue> _walkVisited = [];
+    private readonly List<ScalarValue> _walkPhis = [];
+    private readonly Stack<(ScalarValue Value, bool ThroughRead)> _phiWalk = new();
+    private readonly HashSet<(ScalarValue, bool)> _phiWalkSeen = [];
+    private bool _walkUnstable;
+
     private bool DependsOnLoopCarriedRead(ScalarValue value)
     {
-        var phis = new HashSet<ScalarValue>();
-        var pending = new Stack<ScalarValue>();
-        var visited = new HashSet<ScalarValue>();
-        pending.Push(value);
-        while (pending.TryPop(out var current))
+        if (_loopCarriedReads.TryGetValue(value, out var known))
+            return known;
+
+        _walkPending.Clear();
+        _walkVisited.Clear();
+        _walkPhis.Clear();
+        _walkUnstable = false;
+        _walkPending.Push(value);
+        while (_walkPending.TryPop(out var current))
         {
-            if (!visited.Add(current))
+            if (!_walkVisited.Add(current))
                 continue;
+            if (_loopCarriedReads.TryGetValue(current, out var dependency))
+            {
+                // A known dependency answers for its whole subgraph.
+                if (dependency)
+                {
+                    if (!_walkUnstable) _loopCarriedReads[value] = true;
+                    return true;
+                }
+
+                continue;
+            }
+
             if (current.Kind == ScalarValueKind.Phi)
-                phis.Add(current);
-            foreach (var operand in Dependencies(current))
-                pending.Push(operand);
+                _walkPhis.Add(current);
+            PushDependencies(current);
         }
 
-        foreach (var phi in phis)
+        var unstable = _walkUnstable;
+        var result = false;
+        foreach (var phi in _walkPhis)
         {
-            // Look for the phi again below a memory read reached from its own operands.
-            var stack = new Stack<(ScalarValue Value, bool ThroughRead)>();
-            var seen = new HashSet<(ScalarValue, bool)>();
-            foreach (var operand in phi.Operands)
-                stack.Push((operand, false));
-            while (stack.TryPop(out var entry))
+            if (PhiCarriesRead(phi))
             {
-                if (!seen.Add(entry))
-                    continue;
-                if (ReferenceEquals(entry.Value, phi) && entry.ThroughRead)
-                    return true;
-                if (ReferenceEquals(entry.Value, phi))
-                    continue;
-                var throughRead = entry.ThroughRead ||
-                    entry.Value.Kind is ScalarValueKind.ScalarAddressWord or ScalarValueKind.ScalarBufferWord or
-                        ScalarValueKind.ResourceTableWord;
-                foreach (var operand in Dependencies(entry.Value))
-                    stack.Push((operand, throughRead));
+                result = true;
+                break;
             }
         }
 
-        return false;
+        // A table word the plan does not hold yet may resolve later, so a walk through one is not kept.
+        if (!unstable && !_walkUnstable) _loopCarriedReads[value] = result;
+        return result;
     }
 
-    // A resource-table word stands for the flattened read it names.
+    // Whether the phi is found again below a memory read reached from its own operands.
+    private bool PhiCarriesRead(ScalarValue phi)
+    {
+        if (_phiCarriesRead.TryGetValue(phi, out var known))
+            return known;
+
+        _phiWalk.Clear();
+        _phiWalkSeen.Clear();
+        var unstableBefore = _walkUnstable;
+        _walkUnstable = false;
+        foreach (var operand in phi.Operands)
+            _phiWalk.Push((operand, false));
+        var result = false;
+        while (_phiWalk.TryPop(out var entry))
+        {
+            if (!_phiWalkSeen.Add(entry))
+                continue;
+            if (ReferenceEquals(entry.Value, phi))
+            {
+                if (entry.ThroughRead)
+                {
+                    result = true;
+                    break;
+                }
+
+                continue;
+            }
+
+            var throughRead = entry.ThroughRead ||
+                entry.Value.Kind is ScalarValueKind.ScalarAddressWord or ScalarValueKind.ScalarBufferWord or
+                    ScalarValueKind.ResourceTableWord;
+            if (entry.Value.Kind == ScalarValueKind.ResourceTableWord && entry.Value.Payload < (ulong)_plan.TableReads.Count)
+            {
+                _phiWalk.Push((_plan.TableReads[(int)entry.Value.Payload].Value, throughRead));
+            }
+            else
+            {
+                if (entry.Value.Kind == ScalarValueKind.ResourceTableWord) _walkUnstable = true;
+                foreach (var operand in entry.Value.Operands)
+                    _phiWalk.Push((operand, throughRead));
+            }
+        }
+
+        if (!_walkUnstable) _phiCarriesRead[phi] = result;
+        _walkUnstable |= unstableBefore;
+        return result;
+    }
+
+    private void PushDependencies(ScalarValue value)
+    {
+        if (value.Kind == ScalarValueKind.ResourceTableWord && value.Payload < (ulong)_plan.TableReads.Count)
+        {
+            _walkPending.Push(_plan.TableReads[(int)value.Payload].Value);
+            return;
+        }
+
+        if (value.Kind == ScalarValueKind.ResourceTableWord) _walkUnstable = true;
+
+        foreach (var operand in value.Operands)
+            _walkPending.Push(operand);
+    }
+
     private IEnumerable<ScalarValue> Dependencies(ScalarValue value) =>
         value.Kind == ScalarValueKind.ResourceTableWord && value.Payload < (ulong)_plan.TableReads.Count
             ? [_plan.TableReads[(int)value.Payload].Value]

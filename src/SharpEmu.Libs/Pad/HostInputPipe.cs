@@ -50,6 +50,13 @@ internal static class HostInputPipe
     private static void Apply(string line)
     {
         var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts is ["checkpoints"])
+        {
+            // LOCAL DIAGNOSTIC: the GPU checkpoints each queue last reached, for a stall that never loses the device.
+            SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.WriteCheckpointsNow();
+            return;
+        }
+
         if (parts.Length < 2 || !TryParseKey(parts[1], out var key))
         {
             return;

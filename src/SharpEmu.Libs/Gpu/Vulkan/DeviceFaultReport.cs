@@ -117,6 +117,7 @@ internal static unsafe class DeviceFaultReport
                         $"[GPU][FAULT] vendor code=0x{vendor.VendorFaultCode:X} data=0x{vendor.VendorFaultData:X} description=\"{Text(vendor.Description)}\"");
                 }
 
+                WriteCheckpoints(report);
                 if (counts.VendorBinarySize != 0)
                 {
                     var path = Path.Combine(Path.GetTempPath(), $"sharpemu-device-fault-{Environment.ProcessId}.bin");
@@ -183,4 +184,58 @@ internal static unsafe class DeviceFaultReport
     }
 
     private static string Text(byte* text) => Marshal.PtrToStringUTF8((nint)text) ?? string.Empty;
+
+    // Local diagnostic (SHARPEMU_GPU_CHECKPOINTS=1, NVIDIA): a VK_NV_device_diagnostic_checkpoints marker before every
+    // pipeline bind, so a lost device names the pipelines each queue last reached. A marker is an index into a ring of
+    // (kind, hash, hash) records; the driver only stores it.
+    internal static readonly bool CheckpointsRequested = Environment.GetEnvironmentVariable("SHARPEMU_GPU_CHECKPOINTS") == "1";
+    internal const string CheckpointExtensionName = "VK_NV_device_diagnostic_checkpoints";
+    private const int CheckpointRing = 1 << 16;
+    private static readonly (char Kind, ulong First, ulong Second)[] CheckpointRecords = new (char, ulong, ulong)[CheckpointRing];
+    private static long _checkpointSequence;
+    private static delegate* unmanaged<CommandBuffer, void*, void> _setCheckpoint;
+    private static delegate* unmanaged<Queue, uint*, CheckpointDataNV*, void> _getCheckpoints;
+    private static Queue[] _checkpointQueues = [];
+
+    internal static void AttachCheckpoints(Vk vk, Device device, params Queue[] queues)
+    {
+        _setCheckpoint = (delegate* unmanaged<CommandBuffer, void*, void>)vk.GetDeviceProcAddr(device, "vkCmdSetCheckpointNV").Handle;
+        _getCheckpoints = (delegate* unmanaged<Queue, uint*, CheckpointDataNV*, void>)
+            vk.GetDeviceProcAddr(device, "vkGetQueueCheckpointDataNV").Handle;
+        _checkpointQueues = queues.Where(static queue => queue.Handle != 0).Distinct().ToArray();
+        Console.Error.WriteLine($"[GPU][FAULT] checkpoints enabled={(_setCheckpoint is not null && _getCheckpoints is not null ? 1 : 0)} queues={_checkpointQueues.Length}");
+    }
+
+    internal static void Checkpoint(CommandBuffer command, char kind, ulong first, ulong second)
+    {
+        var set = _setCheckpoint;
+        if (set is null) return;
+        var sequence = Interlocked.Increment(ref _checkpointSequence);
+        CheckpointRecords[(int)(sequence & (CheckpointRing - 1))] = (kind, first, second);
+        set(command, (void*)sequence);
+    }
+
+    private static void WriteCheckpoints(System.Text.StringBuilder report)
+    {
+        var get = _getCheckpoints;
+        if (get is null) return;
+        var newest = Interlocked.Read(ref _checkpointSequence);
+        foreach (var queue in _checkpointQueues)
+        {
+            uint count = 0;
+            get(queue, &count, null);
+            var data = new CheckpointDataNV[Math.Max(1, (int)count)];
+            for (var index = 0; index < data.Length; index++) data[index].SType = StructureType.CheckpointDataNV;
+            fixed (CheckpointDataNV* pointer = data) get(queue, &count, pointer);
+            report.AppendLine($"[GPU][FAULT] checkpoints queue=0x{queue.Handle:X} count={count} newest_recorded={newest}");
+            for (var index = 0; index < count; index++)
+            {
+                var sequence = (long)data[index].PCheckpointMarker;
+                var record = CheckpointRecords[(int)(sequence & (CheckpointRing - 1))];
+                report.AppendLine(
+                    $"[GPU][FAULT]   stage={data[index].Stage} seq={sequence} kind={record.Kind} a=0x{record.First:X16} b=0x{record.Second:X16}" +
+                    (newest - sequence >= CheckpointRing ? " (ring overwritten)" : string.Empty));
+            }
+        }
+    }
 }

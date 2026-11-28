@@ -1410,6 +1410,14 @@ internal static unsafe partial class VulkanVideoPresenter
         {
             var entry = RequirePipelineEntry(in pipeline);
             var command = BeginBatchedGuestStateCommands();
+            if (SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointsRequested)
+            {
+                if (bindPoint == PipelineBindPoint.Graphics)
+                    SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Checkpoint(command, 'g', entry.ProfileVertexHash, entry.ProfilePixelHash);
+                else
+                    SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Checkpoint(command, 'c', entry.ProfileComputeHash, entry.Id);
+            }
+
             if (bindPoint == PipelineBindPoint.Graphics)
             {
                 _boundGraphicsPipeline = entry;

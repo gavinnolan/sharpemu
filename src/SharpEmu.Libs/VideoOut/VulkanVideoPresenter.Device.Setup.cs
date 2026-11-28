@@ -1255,9 +1255,12 @@ internal static unsafe partial class VulkanVideoPresenter
             var pipelineLibraryExtension = (byte*)SilkMarshal.StringToPtr(PipelineLibraryExtensionName);
             var graphicsPipelineLibraryExtension = (byte*)SilkMarshal.StringToPtr(GraphicsPipelineLibraryExtensionName);
             var deviceFaultExtension = (byte*)SilkMarshal.StringToPtr("VK_EXT_device_fault");
+            var checkpointExtension = (byte*)SilkMarshal.StringToPtr(SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointExtensionName);
+            var useCheckpoints = SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointsRequested &&
+                IsDeviceExtensionAvailable(SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointExtensionName);
             try
             {
-                var extensions = stackalloc byte*[26];
+                var extensions = stackalloc byte*[28];
                 var extensionCount = 0u;
                 extensions[extensionCount++] = swapchainExtension;
                 if (useMemoryBudget)
@@ -1574,6 +1577,12 @@ internal static unsafe partial class VulkanVideoPresenter
                     PpEnabledExtensionNames = extensions,
                 };
 
+                if (useCheckpoints)
+                {
+                    extensions[extensionCount++] = checkpointExtension;
+                    createInfo.EnabledExtensionCount = extensionCount;
+                }
+
                 Check(_vk.CreateDevice(_physicalDevice, &createInfo, null, out _device), "vkCreateDevice");
                 if (reportDeviceFaults)
                     SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Attach(_vk, _device, faultFeatures.DeviceFaultVendorBinary);
@@ -1615,6 +1624,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 SilkMarshal.Free((nint)pipelineLibraryExtension);
                 SilkMarshal.Free((nint)graphicsPipelineLibraryExtension);
                 SilkMarshal.Free((nint)deviceFaultExtension);
+                SilkMarshal.Free((nint)checkpointExtension);
                 SilkMarshal.Free((nint)robustness2Extension);
                 SilkMarshal.Free((nint)portabilitySubsetExtension);
                 SilkMarshal.Free((nint)colorWriteEnableExtension);
@@ -1641,6 +1651,8 @@ internal static unsafe partial class VulkanVideoPresenter
                 _deviceInfo.SharedQueueFamilies = [_queueFamilyIndex, readbackQueueFamily];
                 Console.Error.WriteLine($"[LOADER][INFO] Vulkan async readback queue: family={readbackQueueFamily} (main family={_queueFamilyIndex})");
             }
+            if (useCheckpoints)
+                SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.AttachCheckpoints(_vk, _device, _queue, _readbackQueue);
             CreateScheduler();
             CreateBufferCache();
             CreateImageCache();

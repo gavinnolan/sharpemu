@@ -144,7 +144,8 @@ public sealed partial class GuestImageCache
             .Select(static size => (size / MiB).ToString());
         return $" target_image_mib={targets / MiB} idle_target_image_mib={idleTargets / MiB} texture_image_mib={textures / MiB} buffers={buffers.Length}" +
             $" largest_buffers_mib={string.Join('/', largest)} image_bytes_also_in_buffers_mib={doubled / MiB}" +
-            $" all_buffers_by_usage={SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.DescribeLiveBytes()}";
+            $" all_buffers_by_usage={SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.DescribeLiveBytes()}" +
+            (_device.Residency?.Describe() ?? " residency=off");
     }
 
     private void RefreshBudget(ulong tick, bool force)

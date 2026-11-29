@@ -274,7 +274,7 @@ public sealed unsafe class GpuDeviceInfo : IImageFormatSupport
         }
         if (result == Result.Success)
         {
-            local?.Add(memory, role, initial);
+            local?.Add(memory, role, initial, info.AllocationSize);
             var live = Interlocked.Increment(ref _liveAllocations);
             int peak;
             while ((peak = Volatile.Read(ref _peakAllocations)) < live &&

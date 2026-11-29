@@ -28,9 +28,10 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
     private readonly Dictionary<DeviceMemory, Entry> _entries = new();
     private long _frame;
 
-    internal sealed class Entry(GpuResidency owner, DeviceMemory memory, Role role, Band applied)
+    internal sealed class Entry(GpuResidency owner, DeviceMemory memory, Role role, Band applied, ulong size)
     {
         internal readonly DeviceMemory Memory = memory;
+        internal readonly ulong Size = size;
         internal Role Kind = role;
         internal Band Applied = applied;
         internal long LastUse = -1;
@@ -69,11 +70,11 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
     internal static float Value(Band band) => band switch { Band.High => 1f, Band.Low => 0f, _ => 0.5f };
     internal Band Initial(Role role) => Desired(role, false);
 
-    internal Entry Add(DeviceMemory memory, Role role, Band initial)
+    internal Entry Add(DeviceMemory memory, Role role, Band initial, ulong size = 0)
     {
         lock (_gate)
         {
-            var entry = new Entry(this, memory, role, initial) { LastUse = _frame };
+            var entry = new Entry(this, memory, role, initial, size) { LastUse = _frame };
             _entries.Add(memory, entry);
             Apply(entry);
             return entry;
@@ -89,6 +90,24 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
     {
         lock (_gate)
             if (_entries.Remove(memory, out var entry)) entry.Live = false;
+    }
+
+    // Live local bytes by current role and by applied priority band, for the device-memory report.
+    internal string Describe()
+    {
+        const ulong MiB = 1024 * 1024;
+        var roles = new ulong[Enum.GetValues<Role>().Length];
+        var bands = new ulong[3];
+        lock (_gate)
+            foreach (var entry in _entries.Values)
+            {
+                roles[(int)entry.Kind] += entry.Size;
+                bands[(int)entry.Applied] += entry.Size;
+            }
+        var byRole = Enum.GetValues<Role>().Where(role => roles[(int)role] >= MiB)
+            .OrderByDescending(role => roles[(int)role]).Select(role => $"{role}:{roles[(int)role] / MiB}");
+        return $" local_by_role_mib={string.Join(',', byRole)} local_by_band_mib=low:{bands[0] / MiB},default:{bands[1] / MiB},high:{bands[2] / MiB}" +
+            $" local_total_mib={roles.Aggregate(0UL, static (sum, bytes) => sum + bytes) / MiB}";
     }
 
     internal void Advance(long frame)

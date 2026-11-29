@@ -354,7 +354,7 @@ public sealed class CompiledCallRecordRangeTests
 
     private static ShaderResourcePlan MemoryPlan(bool written = false)
     {
-        var plan = Extract(Program(ScalarLoad(0, 0, 4, 4), BufferLoad(8, 4), EndProgram(16)), userDataCount: 2);
+        var plan = Extract(Program(ScalarLoad(0, 0, 4, 4), BufferLoad(8, 4), EndProgram(16)), userDataCount: 2, seal: false);
         var graph = plan.Graph;
         var handle = graph.Handle(ScalarValueKind.AddressHandle,
             graph.UserData(ScalarValueGraph.CallArgumentRegisterBase),
@@ -452,7 +452,7 @@ public sealed class CompiledCallRecordRangeTests
     public void ArgumentOverlayKeepsZeroFilledGapAndRefreshesArgument(Path path)
     {
         using var scope = new Scope(path);
-        var plan = Extract(Program(EndProgram(0)), userDataCount: 1);
+        var plan = Extract(Program(EndProgram(0)), userDataCount: 1, seal: false);
         var graph = plan.Graph;
         // WithCallArguments currently zero-fills unused ordinary user-data slots.
         var size = graph.Operation(ScalarOperation.IAdd32, ScalarValueType.U32, graph.UserData(8), graph.Constant(16u));

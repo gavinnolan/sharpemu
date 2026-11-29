@@ -266,7 +266,7 @@ public sealed partial class ShaderResourcePlan
         int dynamicUserData = -1, BufferDescriptorNormalizer? normalizeBufferDescriptor = null,
         ImageDescriptorNormalizer? normalizeImageDescriptor = null, Func<long>? imageNormalizationVersion = null,
         StableImageDescriptorLimits stableImageLimits = default, bool? scalarDataOnDevice = null,
-        bool? deviceRecordCounts = null, bool? runtimeImageSwizzles = null, bool preferHeapRecords = false)
+        bool? deviceRecordCounts = null, bool? runtimeImageSwizzles = null, bool preferHeapRecords = false, bool seal = true)
     {
         // Mesh system inputs are not uniform user data, even when a GS pointer occupies s0:s1.
         var graph = ScalarGraphDiskCache.Build(program, userDataBase, userDataCount, fixedFunctionVertexLoads, waveSize,
@@ -422,6 +422,8 @@ public sealed partial class ShaderResourcePlan
         plan.WrittenRangeSlotByHandle = writtenSlots;
         plan.StableImageBindings = stableImageLimits.Fits(plan);
         plan.UngroupedImageBindings = !plan.StableImageBindings && stableImageLimits.FitsEachImage(plan);
+        // A caller that adds its own values to the graph afterwards (tests building record inputs) keeps it open.
+        if (seal) graph.Seal();
         return plan;
     }
 

@@ -413,12 +413,42 @@ public sealed partial class ScalarValueGraph
         return uses;
     }
 
+    // Planning interns values and asks where undefined ones came from; a finished plan only reads the graph (Values,
+    // Accesses and the nodes its sources hold). A session keeps a plan per program it ran, so the intern tables and origins
+    // of every plan stayed alive: about a sixth of the managed heap in a 1700-program GTA VI scene. Seal drops them once the
+    // plan is built.
+    private bool _sealed;
+    private static int _reportedLateIntern;
+
+    internal void Seal()
+    {
+        _sealed = true;
+        _interned.Clear();
+        _interned.TrimExcess();
+        _internedValues.Clear();
+        _internedValues.TrimExcess();
+        _undefinedOrigins.Clear();
+        _undefinedOrigins.TrimExcess();
+    }
+
     // Hashes select a chain only. Full metadata and operand identity comparisons
     // preserve correctness on collisions and avoid allocating anything on a hit.
     // Keep the original payload in the entry: planning can retarget a memory node.
     private ScalarValue Intern(ScalarValueKind kind, ScalarValueType type, ulong payload = 0,
         ScalarOperation operation = ScalarOperation.None, ReadOnlySpan<ScalarValue> operands = default, ulong identity = 0)
     {
+        if (_sealed)
+        {
+            // Nothing interns after planning; if something does, it gets an unshared node and the log names the caller.
+#if DEBUG
+            throw new InvalidOperationException($"A sealed value graph cannot intern a {kind} value.");
+#else
+            if (System.Threading.Interlocked.Exchange(ref _reportedLateIntern, 1) == 0)
+                System.Console.Error.WriteLine($"[PERF][GRAPH_SEAL] a sealed value graph interned a {kind} value at {System.Environment.StackTrace}");
+            return ScalarValue.CreateInterned(kind, type, operation, payload, operands.ToArray());
+#endif
+        }
+
         var key = InternHash(kind, type, payload, operation, operands, identity);
         var head = _interned.TryGetValue(key, out var first) ? first : -1;
         for (var index = head; index >= 0; index = _internedValues[index].Next)

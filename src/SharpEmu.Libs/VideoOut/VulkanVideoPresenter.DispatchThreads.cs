@@ -150,7 +150,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 // A converted dispatch's group counts are on the GPU: its interval carries args uint.MaxValue, 1.
                 owner._gpuCommandProfile?.WriteMarker(command, SharpEmu.Libs.Gpu.Vulkan.VulkanCommandProfile.IntervalKind.Dispatch,
                     owner._profileComputePipeline, uint.MaxValue, 1);
-                if (owner._gpuCommandProfile is not null)
+                if (owner._gpuCommandProfile is not null && SampleGroups(hash))
                 {
                     ReportGroups(command, resources.GroupsBuffer);
                 }
@@ -158,6 +158,16 @@ internal static unsafe partial class VulkanVideoPresenter
                 owner.CountDraw();
                 owner.NoteShaderMayWriteMappedMemory();
                 Dispose();
+            }
+
+            // Each report allocates a readback buffer, which cost the render thread about a tenth of a slow frame when every
+            // dispatch reported: a shader's first two dispatches, then one in 256.
+            private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, int> _groupReports = new();
+
+            private static bool SampleGroups(ulong hash)
+            {
+                var count = _groupReports.AddOrUpdate(hash, 1, static (_, value) => value + 1);
+                return count <= 2 || count % 256 == 0;
             }
 
             // Profiling: the group counts the conversion wrote, read back after the GPU work completes, so a slow converted

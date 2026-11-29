@@ -7,10 +7,18 @@ namespace SharpEmu.Libs.Gpu.Buffers;
 
 // One entry per local VkDeviceMemory, including one for a whole slab. Free and priority
 // updates share a lock so a delayed touch cannot change the priority of a recycled handle.
-internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
+internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority, Func<long>? clock = null)
 {
-    // Scan every eight frames. Active bindings refresh their age on use.
+    // Scan every eight frames, and at least once a second. Active bindings refresh their age on use.
     internal const long ColdFrames = 120;
+    // 120 frames are two seconds at 60 fps but twenty minutes at 0.1 fps, where every allocation the session ever bound then
+    // stays high and the driver cannot tell this frame's from an earlier scene's. An allocation two frames and two seconds
+    // idle is cold too: the same two seconds at 60 fps, two frames when a frame takes longer.
+    internal const long MinColdFrames = 2;
+    internal const long ColdMilliseconds = 2000;
+    private const long RescanMilliseconds = 1000;
+    private readonly Func<long> _clock = clock ?? (static () => Environment.TickCount64);
+    private long _lastScan;
     internal const string PriorityExtension = "VK_EXT_memory_priority";
     internal const string PageableExtension = "VK_EXT_pageable_device_local_memory";
     internal static unsafe bool QueryFeatures(Vk vk, PhysicalDevice physical, PhysicalDeviceMemoryPriorityFeaturesEXT* priority,
@@ -35,6 +43,7 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
         internal Role Kind = role;
         internal Band Applied = applied;
         internal long LastUse = -1;
+        internal long LastUseTime;
         internal bool Live = true;
 
         internal void Use(Role kind)
@@ -45,8 +54,9 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
             {
                 if (!Live) return;
                 Kind = kind;
+                if (LastUse != owner._frame) LastUseTime = owner._clock();
                 Volatile.Write(ref LastUse, owner._frame);
-                owner.Apply(this);
+                owner.Apply(this, LastUseTime);
             }
         }
     }
@@ -74,9 +84,9 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
     {
         lock (_gate)
         {
-            var entry = new Entry(this, memory, role, initial, size) { LastUse = _frame };
+            var entry = new Entry(this, memory, role, initial, size) { LastUse = _frame, LastUseTime = _clock() };
             _entries.Add(memory, entry);
-            Apply(entry);
+            Apply(entry, entry.LastUseTime);
             return entry;
         }
     }
@@ -112,19 +122,23 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
 
     internal void Advance(long frame)
     {
-        if (frame == _frame) return;
+        var now = _clock();
+        var due = now - Volatile.Read(ref _lastScan) >= RescanMilliseconds;
+        if (frame == Volatile.Read(ref _frame) && !due) return;
         lock (_gate)
         {
-            bool rescan = frame / 8 != _frame / 8;
+            var rescan = frame / 8 != _frame / 8 || now - _lastScan >= RescanMilliseconds;
             Volatile.Write(ref _frame, frame);
-            if (rescan)
-                foreach (var entry in _entries.Values) Apply(entry);
+            if (!rescan) return;
+            Volatile.Write(ref _lastScan, now);
+            foreach (var entry in _entries.Values) Apply(entry, now);
         }
     }
 
-    private void Apply(Entry entry)
+    private void Apply(Entry entry, long now)
     {
-        var band = Desired(entry.Kind, _frame - entry.LastUse >= ColdFrames);
+        var idle = _frame - entry.LastUse;
+        var band = Desired(entry.Kind, idle >= ColdFrames || (idle >= MinColdFrames && now - entry.LastUseTime >= ColdMilliseconds));
         if (entry.Applied == band) return;
         setPriority(entry.Memory, Value(band));
         entry.Applied = band;

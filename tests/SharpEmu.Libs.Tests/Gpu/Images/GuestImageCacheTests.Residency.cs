@@ -52,6 +52,40 @@ public sealed partial class GuestImageCacheTests
     }
 
     [Fact]
+    public void ResidencyCoolsAllocationsIdleForTwoSlowFrames()
+    {
+        long now = 1000;
+        var residency = new GpuResidency((_, _) => { }, () => now);
+        residency.Advance(0);
+        var texture = residency.Add(new DeviceMemory(1), Role.Texture, Band.Default);
+        var buffer = residency.Add(new DeviceMemory(2), Role.BoundBuffer, Band.Default);
+        texture.Use(Role.WrittenImage);
+        buffer.Use(Role.BoundBuffer);
+
+        // One ten-second frame: still this scene's working set.
+        now += 10_000;
+        residency.Advance(1);
+        Assert.Equal(Band.High, texture.Applied);
+        Assert.Equal(Band.High, buffer.Applied);
+
+        // Two frames and over two seconds without a use.
+        now += 10_000;
+        residency.Advance(2);
+        Assert.Equal(Band.Low, texture.Applied);
+        Assert.Equal(Band.Default, buffer.Applied);
+
+        buffer.Use(Role.BoundBuffer);
+        Assert.Equal(Band.High, buffer.Applied);
+
+        // Two fast frames inside two seconds stay hot.
+        now += 30;
+        residency.Advance(4);
+        now += 1500;
+        residency.Advance(4);
+        Assert.Equal(Band.High, buffer.Applied);
+    }
+
+    [Fact]
     public void ResidencyUsesTheTighterCompleteBudgetSample()
     {
         (ulong, ulong) vk = (19400UL << 20, 8000UL << 20);

@@ -68,10 +68,28 @@ internal static class CommandThreadTally
         Interlocked.Add(ref _pendingWaitTicks, ticks);
     }
 
-    public static void NoteRoundTrip(long ticks)
+    // A round trip's time until the render thread ran it (the work queued before it) and the read itself.
+    public static void NoteRoundTrip(long ticks, long queuedTicks)
     {
         Interlocked.Increment(ref _roundTrips);
+        Interlocked.Increment(ref _roundTripsTotal);
         Interlocked.Add(ref _roundTripTicks, ticks);
+        Interlocked.Add(ref _roundTripQueueTicks, queuedTicks);
+    }
+
+    private static long _roundTripQueueTicks;
+
+    private static long _roundTripsTotal;
+    private static long _indirectSyncs;
+    private static long _indirectChanged;
+
+    public static long RoundTripsTotal => Interlocked.Read(ref _roundTripsTotal);
+
+    // An indirect buffer that took a round trip, and whether its first page came back changed.
+    public static void NoteIndirectSync(bool changed)
+    {
+        Interlocked.Increment(ref _indirectSyncs);
+        if (changed) Interlocked.Increment(ref _indirectChanged);
     }
 
     private static readonly long[] _shadowSources = new long[3];
@@ -93,7 +111,8 @@ internal static class CommandThreadTally
         FormattableString.Invariant($"range_waits={Interlocked.Exchange(ref _rangeWaits, 0)} range_wait_ms={Ms(ref _rangeWaitTicks)} ") +
         "range_hits=" + string.Join(",", RangeHitNames.Select((name, index) => name + ":" + Interlocked.Exchange(ref _rangeHits[index], 0).ToString(System.Globalization.CultureInfo.InvariantCulture))) + " " +
         FormattableString.Invariant($"small_fills={Interlocked.Exchange(ref _smallFills, 0)} small_copies={Interlocked.Exchange(ref _smallCopies, 0)} ") +
-        FormattableString.Invariant($"round_trips={Interlocked.Exchange(ref _roundTrips, 0)} round_trip_ms={Ms(ref _roundTripTicks)} shadow_reads={Interlocked.Exchange(ref _shadowReads, 0)} ") +
+        FormattableString.Invariant($"round_trips={Interlocked.Exchange(ref _roundTrips, 0)} round_trip_ms={Ms(ref _roundTripTicks)} round_trip_queue_ms={Ms(ref _roundTripQueueTicks)} shadow_reads={Interlocked.Exchange(ref _shadowReads, 0)} ") +
         FormattableString.Invariant($"shadow_sources=dispatch:{Interlocked.Exchange(ref _shadowSources[0], 0)},fill:{Interlocked.Exchange(ref _shadowSources[1], 0)},copy:{Interlocked.Exchange(ref _shadowSources[2], 0)} ") +
+        FormattableString.Invariant($"ib_syncs={Interlocked.Exchange(ref _indirectSyncs, 0)} ib_changed={Interlocked.Exchange(ref _indirectChanged, 0)} ") +
         FormattableString.Invariant($"alloc_mb={Interlocked.Exchange(ref _allocated, 0) / 1048576.0:F0}");
 }

@@ -291,7 +291,7 @@ public sealed partial class GpuCommandInterpreter
         }
 
         var stopDepth = execution.Depth;
-        ReadBehindEarlierWork(address);
+        ReadBehindEarlierWork(address, dwordCount);
         execution.Push(new PacketCursor(address, dwordCount, ringChunkBase: address));
         RunPackets(execution, stopDepth);
     }
@@ -302,7 +302,7 @@ public sealed partial class GpuCommandInterpreter
         var execution = RequireExecution();
         if (!followedChunkAdvance)
         {
-            ReadBehindEarlierWork(address);
+            ReadBehindEarlierWork(address, dwordCount);
         }
 
         execution.Pop();
@@ -313,10 +313,32 @@ public sealed partial class GpuCommandInterpreter
     // Earlier work in the stream can build the buffer a packet calls or chains to (a GPU pass that writes
     // a dispatch list). An operand read completes that work first, so the packets read next hold what it
     // wrote. A ring chunk the guest still appends to is read as it is written.
-    private void ReadBehindEarlierWork(ulong address)
+    private void ReadBehindEarlierWork(ulong address, uint dwordCount)
     {
         Span<byte> first = stackalloc byte[sizeof(uint)];
+        if (!Diagnostics.CommandThreadTally.Enabled)
+        {
+            _ = _host.TryReadGuestOperand(address, first);
+            return;
+        }
+
+        // LOCAL DIAGNOSTIC: whether a buffer that needed a render-thread round trip came back with different commands, i.e. whether
+        // the GPU really wrote it or only a write range around it marked it dirty. Compares the rest of the first page.
+        var length = (int)Math.Min(dwordCount * (ulong)sizeof(uint), 0x1000 - (address & 0xFFF));
+        Span<byte> before = stackalloc byte[length];
+        var raw = _host.Memory.TryRead(address, before);
+        var roundTrips = Diagnostics.CommandThreadTally.RoundTripsTotal;
         _ = _host.TryReadGuestOperand(address, first);
+        if (!raw || Diagnostics.CommandThreadTally.RoundTripsTotal == roundTrips)
+        {
+            return;
+        }
+
+        Span<byte> after = stackalloc byte[length];
+        if (_host.Memory.TryRead(address, after))
+        {
+            Diagnostics.CommandThreadTally.NoteIndirectSync(!before.SequenceEqual(after));
+        }
     }
 
     public void Suspend() => RequireExecution().Suspended = true;

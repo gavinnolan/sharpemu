@@ -649,10 +649,15 @@ internal static unsafe partial class VulkanVideoPresenter
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var buffer = new byte[destination.Length];
-            var read = _commandThread!.Run(() => operand ? TryReadGuestOperand(address, buffer) : TryReadGuest(address, buffer));
+            var picked = 0L;
+            var read = _commandThread!.Run(() =>
+            {
+                picked = System.Diagnostics.Stopwatch.GetTimestamp();
+                return operand ? TryReadGuestOperand(address, buffer) : TryReadGuest(address, buffer);
+            });
             buffer.CopyTo(destination);
             var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
-            Diagnostics.CommandThreadTally.NoteRoundTrip(elapsed);
+            Diagnostics.CommandThreadTally.NoteRoundTrip(elapsed, picked == 0 ? elapsed : picked - started);
             RoundTripTotals.NoteRead((int)source * 2 + (publication ? 0 : 1), elapsed, address, ReadSite());
             return read;
         }

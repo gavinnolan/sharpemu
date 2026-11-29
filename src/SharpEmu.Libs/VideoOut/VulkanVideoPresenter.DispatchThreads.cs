@@ -141,10 +141,15 @@ internal static unsafe partial class VulkanVideoPresenter
                 var resources = _resources ?? throw SubmissionScheduler.Fatal("The converted dispatch was already released.");
                 using var profileScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.DrawRecording);
                 var command = owner.BeginBatchedGuestCommands();
+                owner._gpuCommandProfile?.WriteMarker(command, SharpEmu.Libs.Gpu.Vulkan.VulkanCommandProfile.IntervalKind.Preparation);
                 using (RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.VulkanCommands))
                 {
                     owner._vk.CmdDispatchIndirect(command, resources.GroupsBuffer, 0);
                 }
+
+                // A converted dispatch's group counts are on the GPU: its interval carries args uint.MaxValue, 1.
+                owner._gpuCommandProfile?.WriteMarker(command, SharpEmu.Libs.Gpu.Vulkan.VulkanCommandProfile.IntervalKind.Dispatch,
+                    owner._profileComputePipeline, uint.MaxValue, 1);
 
                 owner.CountDraw();
                 owner.NoteShaderMayWriteMappedMemory();

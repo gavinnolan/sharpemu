@@ -1698,6 +1698,7 @@ internal static unsafe partial class VulkanVideoPresenter
             var permuted = physicalAxisOfLogical is not [0, 1, 2];
             var permutedArguments = permuted ? UploadTransient(stackalloc byte[3 * sizeof(uint)], 16) : default;
             var command = BeginBatchedGuestCommands();
+            _gpuCommandProfile?.WriteMarker(command, VulkanCommandProfile.IntervalKind.Preparation);
             if (SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.CheckpointsRequested)
                 SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.Checkpoint(command, 'i', buffer.Handle, offset);
             var barrier = new BufferMemoryBarrier2
@@ -1738,6 +1739,8 @@ internal static unsafe partial class VulkanVideoPresenter
             {
                 _vk.CmdDispatchIndirect(command, buffer, offset);
             }
+            // An indirect dispatch's group counts are on the GPU: its interval carries args uint.MaxValue.
+            _gpuCommandProfile?.WriteMarker(command, VulkanCommandProfile.IntervalKind.Dispatch, _profileComputePipeline, uint.MaxValue);
             CountDraw();
             NoteShaderMayWriteMappedMemory();
         }

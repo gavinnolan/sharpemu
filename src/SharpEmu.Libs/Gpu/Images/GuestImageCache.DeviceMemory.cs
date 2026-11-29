@@ -38,8 +38,21 @@ public sealed partial class GuestImageCache
 
     public int SystemMemoryImageCount => _systemMemoryImages.Count;
 
+    // Every 30 seconds (frames can take minutes) the log carries where device memory goes (images, buffers, the driver's
+    // budget and usage, and what sits in system memory), so an over-committed card shows before an allocation fails.
+    private const long DeviceMemoryReportMilliseconds = 30_000;
+    private long _nextDeviceMemoryReport;
+
     private void ManageDeviceMemory(ulong tick)
     {
+        var now = Environment.TickCount64;
+        if (now >= _nextDeviceMemoryReport)
+        {
+            _nextDeviceMemoryReport = now + DeviceMemoryReportMilliseconds;
+            RefreshBudget(tick, force: true);
+            Console.Error.WriteLine($"[PERF][DEVICE_MEMORY] tick={tick}{DescribeDeviceMemory()}");
+        }
+
         var exhaustions = _device.DeviceLocalExhaustions;
         if (exhaustions != _observedExhaustions)
         {

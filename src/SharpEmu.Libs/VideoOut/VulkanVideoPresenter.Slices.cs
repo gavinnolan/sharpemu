@@ -61,10 +61,30 @@ internal static unsafe partial class VulkanVideoPresenter
 
         public static string KindName(int kind) => ((RenderReadSource)(kind / 2)).ToString().ToLowerInvariant() + (kind % 2 == 0 ? "/publication" : "/gpu_dirty");
 
+        // Round trips by interpreter site and read kind, for the render profile.
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, long[]> _sites = new();
+
+        public static string TakeSitesReport()
+        {
+            var rows = new List<(string Site, long Count, long Ticks)>();
+            foreach (var (site, totals) in _sites)
+            {
+                var count = Interlocked.Exchange(ref totals[0], 0);
+                var ticks = Interlocked.Exchange(ref totals[1], 0);
+                if (count != 0) rows.Add((site, count, ticks));
+            }
+
+            return "[PERF][ROUND_TRIP_SITES] " + string.Join(" ", rows.OrderByDescending(static row => row.Ticks).Take(10).Select(static row =>
+                FormattableString.Invariant($"{row.Site}:{row.Count}/{row.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0}ms")));
+        }
+
         public static void NoteRead(int kind, long ticks, ulong address, string site)
         {
             Interlocked.Increment(ref KindCounts[kind]);
             Interlocked.Add(ref KindTicks[kind], ticks);
+            var totals = _sites.GetOrAdd(site + "/" + KindName(kind), static _ => new long[2]);
+            Interlocked.Increment(ref totals[0]);
+            Interlocked.Add(ref totals[1], ticks);
             var slowest = Volatile.Read(ref _slowestTicks);
             while (ticks > slowest)
             {

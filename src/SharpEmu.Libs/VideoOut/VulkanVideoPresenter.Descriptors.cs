@@ -2059,6 +2059,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 var size = ClampMappedSize(range.Base, range.Size);
                 if (range.Written)
                 {
+                    Diagnostics.GpuWriteLog.Record(range.Base, size, program.Hash, range.Size == size ? "device" : "device-clamped");
                     if (_worker)
                     {
                         _ = ObtainBufferForSlice(range.Base, size, isWritten: true, isTexelBuffer: false);

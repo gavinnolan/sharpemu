@@ -428,6 +428,7 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
         _ = SynchronizeBuffer(buffer, guestAddress, size, isWritten, isTexelBuffer, preserveCpuWriteHotPages: false);
         if (isWritten)
         {
+            Diagnostics.GpuWriteLog.Record(guestAddress, size, traceShaderHash, "binding");
             buffer.NoteGpuWrite(buffer.Offset(guestAddress), size);
             if (Diagnostics.DccWriterTrace.Enabled)
             {

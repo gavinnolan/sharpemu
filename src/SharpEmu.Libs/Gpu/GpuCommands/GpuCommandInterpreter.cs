@@ -337,7 +337,11 @@ public sealed partial class GpuCommandInterpreter
         Span<byte> after = stackalloc byte[length];
         if (_host.Memory.TryRead(address, after))
         {
-            Diagnostics.CommandThreadTally.NoteIndirectSync(!before.SequenceEqual(after));
+            var changed = !before.SequenceEqual(after);
+            var count = Diagnostics.CommandThreadTally.NoteIndirectSync(changed);
+            if (count <= 40 || count % 500 == 0)
+                Console.Error.WriteLine(FormattableString.Invariant(
+                    $"[PERF][IB_SYNC] n={count} address=0x{address:X} dwords={dwordCount} changed={changed} writer={_host.DescribeGpuWriter(address)}"));
         }
     }
 

@@ -110,6 +110,9 @@ public interface ICommandStreamHost
     // Reads guest memory the GPU may have written; the host synchronizes GPU-owned pages first.
     bool TryReadGuest(ulong address, Span<byte> destination);
 
+    // LOCAL DIAGNOSTIC: the latest large GPU write registration covering an address (Diagnostics.GpuWriteLog).
+    string DescribeGpuWriter(ulong address) => Diagnostics.GpuWriteLog.Describe(address);
+
     // Reads a packet operand (a label, a predicate, indirect arguments): memory earlier work may
     // write, unlike the packets themselves. A host that defers work completes it first.
     bool TryReadGuestOperand(ulong address, Span<byte> destination) => TryReadGuest(address, destination);

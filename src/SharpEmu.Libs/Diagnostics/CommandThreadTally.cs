@@ -86,11 +86,14 @@ internal static class CommandThreadTally
     public static long RoundTripsTotal => Interlocked.Read(ref _roundTripsTotal);
 
     // An indirect buffer that took a round trip, and whether its first page came back changed.
-    public static void NoteIndirectSync(bool changed)
+    public static long NoteIndirectSync(bool changed)
     {
         Interlocked.Increment(ref _indirectSyncs);
         if (changed) Interlocked.Increment(ref _indirectChanged);
+        return Interlocked.Increment(ref _indirectSyncsTotal);
     }
+
+    private static long _indirectSyncsTotal;
 
     private static readonly long[] _shadowSources = new long[3];
 

@@ -55,7 +55,7 @@ internal static unsafe partial class VulkanVideoPresenter
             var retained = (PreparedDispatchArguments)arguments;
             var pipeline = _presenter._dispatchThreadsPipeline ??= new DispatchThreadsPipeline(_deviceInfo);
             var resources = pipeline.Prepare(_scheduler, retained.Use(), limits, groupSize, physicalAxis, dropOverLimit);
-            var dispatch = new ThreadDispatch(this, resources);
+            var dispatch = new ThreadDispatch(this, resources, stage.Program.Hash);
             try
             {
                 dispatch.Record(BeginBatchedGuestCommands());
@@ -125,7 +125,7 @@ internal static unsafe partial class VulkanVideoPresenter
             }
         }
 
-        private sealed class ThreadDispatch(RecordingHost owner, DispatchThreadsPipeline.PreparedDispatch resources) : IThreadDispatch
+        private sealed class ThreadDispatch(RecordingHost owner, DispatchThreadsPipeline.PreparedDispatch resources, ulong hash) : IThreadDispatch
         {
             private DispatchThreadsPipeline.PreparedDispatch? _resources = resources;
             private bool _recorded;
@@ -150,10 +150,39 @@ internal static unsafe partial class VulkanVideoPresenter
                 // A converted dispatch's group counts are on the GPU: its interval carries args uint.MaxValue, 1.
                 owner._gpuCommandProfile?.WriteMarker(command, SharpEmu.Libs.Gpu.Vulkan.VulkanCommandProfile.IntervalKind.Dispatch,
                     owner._profileComputePipeline, uint.MaxValue, 1);
+                if (owner._gpuCommandProfile is not null)
+                {
+                    ReportGroups(command, resources.GroupsBuffer);
+                }
 
                 owner.CountDraw();
                 owner.NoteShaderMayWriteMappedMemory();
                 Dispose();
+            }
+
+            // Profiling: the group counts the conversion wrote, read back after the GPU work completes, so a slow converted
+            // dispatch shows whether it ran an outsized grid.
+            private void ReportGroups(Silk.NET.Vulkan.CommandBuffer command, Silk.NET.Vulkan.Buffer groups)
+            {
+                var readback = new SharpEmu.Libs.Gpu.Buffers.GpuBuffer(owner._deviceInfo, owner._scheduler,
+                    SharpEmu.Libs.Gpu.Buffers.GpuBufferUsage.Download, 0, Silk.NET.Vulkan.BufferUsageFlags.TransferDstBit, 16);
+                var barrier = new Silk.NET.Vulkan.MemoryBarrier2
+                {
+                    SType = Silk.NET.Vulkan.StructureType.MemoryBarrier2,
+                    SrcAccessMask = Silk.NET.Vulkan.AccessFlags2.ShaderWriteBit,
+                    DstAccessMask = Silk.NET.Vulkan.AccessFlags2.TransferReadBit,
+                };
+                SharpEmu.Libs.Gpu.Vulkan.VulkanSynchronization.PipelineBarrier(owner._vk, command,
+                    Silk.NET.Vulkan.PipelineStageFlags.ComputeShaderBit, Silk.NET.Vulkan.PipelineStageFlags.TransferBit,
+                    0, 1, &barrier, 0, null, 0, null);
+                var region = new Silk.NET.Vulkan.BufferCopy(0, 0, 12);
+                owner._vk.CmdCopyBuffer(command, groups, readback.Handle, 1, &region);
+                owner._scheduler.QueueCompletionAction(() =>
+                {
+                    var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(readback.ReadMapped(0, 12));
+                    Console.Error.WriteLine($"[PERF][DISPATCH_GROUPS] hash=0x{hash:X16} groups={words[0]},{words[1]},{words[2]}");
+                    readback.Dispose();
+                });
             }
 
             public void Dispose()

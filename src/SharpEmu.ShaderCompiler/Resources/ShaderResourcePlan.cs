@@ -26,6 +26,7 @@ public sealed partial class ShaderResourcePlan
         Graph = graph;
         Stage = stage;
         Hash = hash;
+        AnalysisLiveObjects.AddPlan(this);
     }
 
     public ScalarValueGraph Graph { get; }

@@ -34,6 +34,7 @@ public sealed partial class ScalarValueGraph
         ExcludedUserDataRegisters = excludedUserDataRegisters;
         CallArgumentRegisters = CountCallArgumentRegisters(program);
         DynamicUserData = dynamicUserData;
+        AnalysisLiveObjects.AddGraph(this);
     }
 
     // The call entries of a linked program (Gen5ShaderCallLinker.Link) write their record's argument as a pair of

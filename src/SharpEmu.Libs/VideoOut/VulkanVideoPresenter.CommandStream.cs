@@ -649,6 +649,9 @@ internal static unsafe partial class VulkanVideoPresenter
         {
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var buffer = new byte[destination.Length];
+            // LOCAL DIAGNOSTIC: the bytes before the round trip, to count reads the GPU did not actually change.
+            var before = Diagnostics.CommandThreadTally.Enabled && destination.Length <= 4096 ? new byte[destination.Length] : null;
+            var raw = before is not null && _guestMemory.TryRead(address, before);
             var picked = 0L;
             var read = _commandThread!.Run(() =>
             {
@@ -658,7 +661,9 @@ internal static unsafe partial class VulkanVideoPresenter
             buffer.CopyTo(destination);
             var elapsed = System.Diagnostics.Stopwatch.GetTimestamp() - started;
             Diagnostics.CommandThreadTally.NoteRoundTrip(elapsed, picked == 0 ? elapsed : picked - started);
-            RoundTripTotals.NoteRead((int)source * 2 + (publication ? 0 : 1), elapsed, address, ReadSite());
+            var site = ReadSite();
+            RoundTripTotals.NoteRead((int)source * 2 + (publication ? 0 : 1), elapsed, address, site,
+                raw ? !before.AsSpan().SequenceEqual(buffer) : null);
             return read;
         }
 

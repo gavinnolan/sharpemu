@@ -66,25 +66,37 @@ internal static unsafe partial class VulkanVideoPresenter
 
         public static string TakeSitesReport()
         {
-            var rows = new List<(string Site, long Count, long Ticks)>();
+            var rows = new List<(string Site, long Count, long Ticks, long Changed)>();
             foreach (var (site, totals) in _sites)
             {
                 var count = Interlocked.Exchange(ref totals[0], 0);
                 var ticks = Interlocked.Exchange(ref totals[1], 0);
-                if (count != 0) rows.Add((site, count, ticks));
+                var changedCount = Interlocked.Exchange(ref totals[2], 0);
+                if (count != 0) rows.Add((site, count, ticks, changedCount));
             }
 
             return "[PERF][ROUND_TRIP_SITES] " + string.Join(" ", rows.OrderByDescending(static row => row.Ticks).Take(10).Select(static row =>
-                FormattableString.Invariant($"{row.Site}:{row.Count}/{row.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0}ms")));
+                FormattableString.Invariant($"{row.Site}:{row.Count}/{row.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:F0}ms/changed:{row.Changed}")));
         }
 
-        public static void NoteRead(int kind, long ticks, ulong address, string site)
+        private static long _unchangedLogged;
+
+        // changed: whether the bytes differ from guest memory before the round trip (null when not compared).
+        public static void NoteRead(int kind, long ticks, ulong address, string site, bool? changed = null)
         {
             Interlocked.Increment(ref KindCounts[kind]);
             Interlocked.Add(ref KindTicks[kind], ticks);
-            var totals = _sites.GetOrAdd(site + "/" + KindName(kind), static _ => new long[2]);
+            var totals = _sites.GetOrAdd(site + "/" + KindName(kind), static _ => new long[3]);
             Interlocked.Increment(ref totals[0]);
             Interlocked.Add(ref totals[1], ticks);
+            if (changed == true) Interlocked.Increment(ref totals[2]);
+            if (changed == false)
+            {
+                var logged = Interlocked.Increment(ref _unchangedLogged);
+                if (logged <= 40 || logged % 1000 == 0)
+                    Console.Error.WriteLine(FormattableString.Invariant(
+                        $"[PERF][ROUND_TRIP_UNCHANGED] n={logged} site={site}/{KindName(kind)} address=0x{address:X} writer={Diagnostics.GpuWriteLog.Describe(address)}"));
+            }
             var slowest = Volatile.Read(ref _slowestTicks);
             while (ticks > slowest)
             {

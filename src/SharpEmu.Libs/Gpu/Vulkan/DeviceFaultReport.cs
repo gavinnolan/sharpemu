@@ -43,10 +43,34 @@ internal static unsafe class DeviceFaultReport
         Buffers[deviceAddress] = (size, usage, cpuAddress, Interlocked.Increment(ref _sequence));
     }
 
+    // Where each large buffer (1 MiB or more) was released, keyed by its release sequence: a fault that reads one names the
+    // path that freed it.
+    private static readonly ConcurrentDictionary<long, string> ReleaseSites = new();
+
+    // Live tracked buffer bytes by usage, largest first, for the device memory report (empty unless fault reports are on).
+    internal static string DescribeLiveBytes() =>
+        !Requested ? string.Empty : string.Join(",", Buffers.Values.GroupBy(static buffer => buffer.Usage)
+            .Select(static group => (group.Key, Bytes: group.Aggregate(0UL, static (sum, buffer) => sum + buffer.Size), Count: group.Count()))
+            .OrderByDescending(static group => group.Bytes)
+            .Select(static group => $"{group.Key}:{group.Bytes >> 20}MiB/{group.Count}"));
+
     internal static void Untrack(ulong deviceAddress)
     {
         if (!Requested || deviceAddress == 0 || !Buffers.TryRemove(deviceAddress, out var buffer)) return;
-        Released.Enqueue((deviceAddress, buffer.Size, buffer.Usage, buffer.CpuAddress, buffer.Created, Interlocked.Increment(ref _sequence)));
+        var released = Interlocked.Increment(ref _sequence);
+        if (buffer.Size >= 1UL << 20)
+        {
+            var frames = new System.Diagnostics.StackTrace(1, false).GetFrames()
+                .Select(static frame => frame.GetMethod() is { } method ? $"{method.DeclaringType?.Name}.{method.Name}" : "?")
+                .Take(10);
+            ReleaseSites[released] = string.Join(" < ", frames);
+            if (ReleaseSites.Count > 4096)
+            {
+                foreach (var oldest in ReleaseSites.Keys.Order().Take(1024).ToArray()) ReleaseSites.TryRemove(oldest, out _);
+            }
+        }
+
+        Released.Enqueue((deviceAddress, buffer.Size, buffer.Usage, buffer.CpuAddress, buffer.Created, released));
         while (Released.Count > 65536 && Released.TryDequeue(out _))
         {
         }
@@ -179,6 +203,10 @@ internal static unsafe class DeviceFaultReport
             {
                 report.AppendLine(
                     $"[GPU][FAULT]   released buffer 0x{entry.Address:X16} size=0x{entry.Size:X} usage={entry.Usage} cpu=0x{entry.CpuAddress:X16} seq={entry.Created}..{entry.Released}");
+                if (ReleaseSites.TryGetValue(entry.Released, out var site))
+                {
+                    report.AppendLine($"[GPU][FAULT]     released by {site} (now seq={Volatile.Read(ref _sequence)})");
+                }
             }
         }
     }

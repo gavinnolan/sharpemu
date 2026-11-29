@@ -180,6 +180,18 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
 
     public ulong TotalUsedMemory => _registry.RegisteredBytes;
 
+    // The registered buffers' guest ranges in address order, for the device memory report.
+    internal (ulong Address, ulong Size)[] SnapshotRegisteredRanges()
+    {
+        var ranges = new (ulong Address, ulong Size)[_registry.RegisteredCount];
+        for (var index = 0; index < ranges.Length; index++)
+        {
+            ranges[index] = (_registry.GetRegisteredAddress(index), _registry.GetBuffer(_registry.GetRegisteredIdentifier(index)).Size);
+        }
+
+        return ranges;
+    }
+
     public int BufferCount => _registry.RegisteredCount;
 
     // The stream fast path aligns to this; the presenter raises it to its descriptor alignment.

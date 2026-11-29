@@ -50,7 +50,7 @@ public sealed partial class GuestImageCache
         {
             _nextDeviceMemoryReport = now + DeviceMemoryReportMilliseconds;
             RefreshBudget(tick, force: true);
-            Console.Error.WriteLine($"[PERF][DEVICE_MEMORY] tick={tick}{DescribeDeviceMemory()}");
+            Console.Error.WriteLine($"[PERF][DEVICE_MEMORY] tick={tick}{DescribeDeviceMemory()}{DescribeMemoryBreakdown()}");
         }
 
         var exhaustions = _device.DeviceLocalExhaustions;
@@ -96,6 +96,55 @@ public sealed partial class GuestImageCache
 
                 break;
         }
+    }
+
+    // Image bytes by role, the buffers' count and largest sizes, and the image bytes a buffer also holds (one guest range
+    // kept twice in device memory).
+    private string DescribeMemoryBreakdown()
+    {
+        var buffers = _bufferCache.SnapshotRegisteredRanges();
+        ulong targets = 0, idleTargets = 0, textures = 0, doubled = 0;
+        var current = _scheduler.CurrentTick;
+        _slots.ForEach((_, image) =>
+        {
+            var bytes = image.Backing.AllocationSize;
+            if (image.Uses.RenderTarget || image.Uses.DepthTarget || image.Uses.Storage)
+            {
+                targets += bytes;
+                // About half a minute of submissions without a use.
+                if (current - Math.Min(current, image.LastAccessTick) > 2000)
+                    idleTargets += bytes;
+            }
+            else
+                textures += bytes;
+            var data = image.Description.Data;
+            if (data.Size == 0)
+                return;
+            var end = data.Address + data.Size;
+            // The last buffer that starts at or before the image, then every buffer that starts inside it.
+            var low = 0;
+            var high = buffers.Length - 1;
+            var first = 0;
+            while (low <= high)
+            {
+                var middle = (low + high) / 2;
+                if (buffers[middle].Address <= data.Address) { first = middle; low = middle + 1; }
+                else high = middle - 1;
+            }
+
+            for (var index = first; index < buffers.Length && buffers[index].Address < end; index++)
+            {
+                var start = Math.Max(buffers[index].Address, data.Address);
+                var stop = Math.Min(buffers[index].Address + buffers[index].Size, end);
+                if (stop > start) doubled += stop - start;
+            }
+        });
+
+        var largest = buffers.Select(static range => range.Size).OrderByDescending(static size => size).Take(3)
+            .Select(static size => (size / MiB).ToString());
+        return $" target_image_mib={targets / MiB} idle_target_image_mib={idleTargets / MiB} texture_image_mib={textures / MiB} buffers={buffers.Length}" +
+            $" largest_buffers_mib={string.Join('/', largest)} image_bytes_also_in_buffers_mib={doubled / MiB}" +
+            $" all_buffers_by_usage={SharpEmu.Libs.Gpu.Vulkan.DeviceFaultReport.DescribeLiveBytes()}";
     }
 
     private void RefreshBudget(ulong tick, bool force)

@@ -141,8 +141,8 @@ internal static class TranslationDiskCache
         "SHARPEMU_SHADER_PREWARM_WAIT" or "SHARPEMU_STRICT_COMPUTE" or "SHARPEMU_SKIP_RT" or "SHARPEMU_DIAG_COMPUTE_WAIT" or
         // Keyed per program below: only the programs it lists translate differently.
         "SHARPEMU_DIAG_LOOP_STEPS" or "SHARPEMU_DIAG_WAVE64_EMULATED_HASH" or "SHARPEMU_DIAG_STORE_DATA" or
-        // Binding traces, frame captures and the graphics-pipeline wait never reach a translation either.
-        "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_DIAG_GRAPHICS_WAIT" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
+        // Binding traces and frame captures never reach a translation either.
+        "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
         "SHARPEMU_RENDERDOC_CAPTURE_TIMEOUT_SECONDS" or "SHARPEMU_RENDERDOC_WAIT";
 
     internal static bool AddressSelectsTranslation(string name) =>

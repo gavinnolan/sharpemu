@@ -16,6 +16,7 @@ using SharpEmu.Core.Loader;
 using SharpEmu.Core.Memory;
 using SharpEmu.HLE;
 using SharpEmu.Libs.Diagnostics;
+using SharpEmu.Libs.Kernel;
 
 namespace SharpEmu.Core.Cpu.Native;
 
@@ -1203,6 +1204,7 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		_entryPoint = entryPoint;
 		_cpuContext = context;
 		_debugHook = executionOptions.DebugHook;
+		_modeGuestStubs = executionOptions.ModeGuestStubs;
 		_returnFallbackTarget = context[CpuRegister.Rsi];
 		Volatile.Write(ref _globalFallbackTarget, _returnFallbackTarget);
 		Volatile.Write(ref _globalUnresolvedReturnStub, (ulong)_unresolvedReturnStub);
@@ -1324,6 +1326,8 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 	{
 		Console.Error.WriteLine($"[LOADER][INFO] Setting up {importStubs.Count} import stubs...");
 		ClearImportHandlerTrampolines();
+		_guestStubCount = 0;
+		ConfigureGuestStubs();
 		_importEntries = new ImportStubEntry[importStubs.Count];
 		HashSet<ulong> hashSet = new HashSet<ulong>(importStubs.Keys);
 		int num = 0;
@@ -1390,6 +1394,10 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 				LastError = "Failed to create import trampoline for NID " + text2;
 				return false;
 			}
+			if (TryCreateGuestStub(text2, num5, out var guestStub))
+			{
+				num5 = guestStub;
+			}
 			if (_logAllImports)
 			{
 				Console.Error.WriteLine($"[LOADER][DEBUG] SetupImportStubs: Trampoline for {text2} -> 0x{num5:X16}");
@@ -1402,7 +1410,7 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 			num2++;
 			num++;
 		}
-		Console.Error.WriteLine($"[LOADER][INFO] Setup {num2}/{importStubs.Count} import stubs (direct bridge, lle_redirects={num3})");
+		Console.Error.WriteLine($"[LOADER][INFO] Setup {num2}/{importStubs.Count} import stubs (direct bridge, lle_redirects={num3}, guest_stubs={_guestStubCount})");
 		return num2 == importStubs.Count;
 	}
 
@@ -1486,6 +1494,10 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 
 				var importIndex = currentEntries.Length + i;
 				var trampoline = CreateImportHandlerTrampoline(importIndex);
+				if (trampoline != 0 && TryCreateGuestStub(nid, trampoline, out var runtimeGuestStub))
+				{
+					trampoline = runtimeGuestStub;
+				}
 				if (trampoline == 0 || !PatchImportStub((nint)(long)address, trampoline))
 				{
 					error = $"failed to install runtime import trampoline at 0x{address:X16}";
@@ -1515,13 +1527,25 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 			return false;
 		}
 
+		var tscMultiplier = KernelRuntimeCompatExports.GuestTscMultiplier;
 		ReadOnlySpan<byte> code = nid switch
 		{
+			"-2IRUCO--PM" when !KernelRuntimeCompatExports.HostTscIsRdtsc => default,
+			"-2IRUCO--PM" when tscMultiplier == 0 =>
+			[
+				0x0F, 0x31,
+				0x48, 0xC1, 0xE2, 0x20,
+				0x48, 0x09, 0xD0,
+				0xC3,
+			],
 			"-2IRUCO--PM" =>
 			[
 				0x0F, 0x31,
 				0x48, 0xC1, 0xE2, 0x20,
 				0x48, 0x09, 0xD0,
+				0x48, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				0x48, 0xF7, 0xE1,
+				0x48, 0x0F, 0xAC, 0xD0, 0x20,
 				0xC3,
 			],
 			"fgxnMeTNUtY" =>
@@ -1765,6 +1789,10 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		if (nid == "fgxnMeTNUtY")
 		{
 			*(nint*)((byte*)memory + 11) = _queryPerformanceCounterAddress;
+		}
+		else if (nid == "-2IRUCO--PM" && tscMultiplier != 0)
+		{
+			*(ulong*)((byte*)memory + 11) = tscMultiplier;
 		}
 		uint oldProtect = 0;
 		if (!VirtualProtect(memory, intrinsicAllocationSize, 32u, &oldProtect))

@@ -51,6 +51,7 @@ public sealed partial class GuestImageCache
             _nextDeviceMemoryReport = now + DeviceMemoryReportMilliseconds;
             RefreshBudget(tick, force: true);
             Console.Error.WriteLine($"[PERF][DEVICE_MEMORY] tick={tick}{DescribeDeviceMemory()}{DescribeMemoryBreakdown()}");
+            Console.Error.WriteLine($"[PERF][HOST_MEMORY] {DescribeHostMemory()}");
         }
 
         var exhaustions = _device.DeviceLocalExhaustions;
@@ -96,6 +97,30 @@ public sealed partial class GuestImageCache
 
                 break;
         }
+    }
+
+    // The host side of the same picture: the managed heap after the last collection (live, fragmented, committed by the GC,
+    // per generation), the process's private and resident bytes, and the machine's free memory and commit. A 32 GB host ran
+    // out (26 GB private, 15 GB of it paged out) while the card was also over its budget.
+    private static string DescribeHostMemory()
+    {
+        var info = GC.GetGCMemoryInfo(GCKind.Any);
+        var generations = info.GenerationInfo;
+        var sizes = new System.Text.StringBuilder();
+        for (var index = 0; index < generations.Length; index++)
+        {
+            sizes.Append(index == 0 ? "" : "/").Append(generations[index].SizeAfterBytes / (long)MiB);
+        }
+
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var host = SharpEmu.Logging.HostSystemInfo.GetMemoryAvailability();
+        return
+            FormattableString.Invariant($"gc_heap_mib={info.HeapSizeBytes / (long)MiB} gc_fragmented_mib={info.FragmentedBytes / (long)MiB} ") +
+            FormattableString.Invariant($"gc_committed_mib={info.TotalCommittedBytes / (long)MiB} gc_gen0/1/2/loh/poh_mib={sizes} ") +
+            FormattableString.Invariant($"gc_index={info.Index} gc_pause_pct={info.PauseTimePercentage:F1} ") +
+            FormattableString.Invariant($"private_mib={process.PrivateMemorySize64 / (long)MiB} working_set_mib={process.WorkingSet64 / (long)MiB} ") +
+            FormattableString.Invariant($"host_available_mib={host.AvailablePhysicalBytes / (long)MiB} host_total_mib={host.TotalPhysicalBytes / (long)MiB} ") +
+            FormattableString.Invariant($"host_commit_available_mib={host.AvailableCommitBytes / (long)MiB}");
     }
 
     // Image bytes by role, the buffers' count and largest sizes, and the image bytes a buffer also holds (one guest range

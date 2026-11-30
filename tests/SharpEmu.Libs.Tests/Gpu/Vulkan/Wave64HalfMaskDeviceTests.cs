@@ -439,6 +439,80 @@ public class Wave64HalfMaskDeviceTests(HeadlessVulkanFixture fixture) : IClassFi
             Assert.Equal(skip ? 0u : (lane & 3) + 1, lanes[lane]);
     }
 
+    // The GTA VI BVH refit (0x1E40E10481BEB9B0) opens with this loop: each pass takes one lane's register index, moves
+    // that register through M0 for the lanes sharing it and drops them, until no lane is left (at most four passes).
+    [Fact]
+    public void ARelativeMoveWaterfall_EndsAfterOnePassPerDistinctIndex()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAndB32", 3, Operand(3), Gen5Operand.Vector(2)));
+        for (uint register = 0; register < 4; register++)
+            Add(MoveVector(0, 10 + register, 100 + register));
+        Add(Sop1(0, "SMovB32", 24, Operand(0)));
+        Add(Sop1(0, "SMovB64", 20, Gen5Operand.Scalar(Exec)));
+        var header = Add(ReadFirstLane(0, 22, 3));
+        Add(Vopc(0, "VCmpxEqU32", Gen5Operand.Scalar(22), 3));
+        Add(Sop1(0, "SMovB32", 124, Gen5Operand.Scalar(22)));
+        Add(new Gen5ShaderInstruction(0, Gen5ShaderEncoding.Vop1, "VMovrelsB32", [0u],
+            [Gen5Operand.Vector(10), Gen5Operand.Scalar(124)], [Gen5Operand.Vector(5)], null));
+        Add(Sop2(0, "SAddU32", 24, Gen5Operand.Scalar(24), Operand(1)));
+        Add(Sop2(0, "SAndn2B64", 20, Gen5Operand.Scalar(20), Gen5Operand.Scalar(Exec)));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(20)));
+        var back = Add(Branch(0, "SCbranchScc1", 0));
+        Add(Sop1(0, "SMovB64", Exec, AllLanes));
+        Point(back, header);
+        Add(MoveVectorFromScalar(0, 6, 24));
+        Add(Vop2(0, "VLshlrevB32", 6, Operand(16), Gen5Operand.Vector(6)));
+        Add(Vop2(0, "VOrB32", 4, Gen5Operand.Vector(5), Gen5Operand.Vector(6)));
+
+        var lanes = Run();
+        for (uint lane = 0; lane < 64; lane++)
+            Assert.Equal((4u << 16) | (100 + (lane & 3)), lanes[lane]);
+    }
+
+    // The refit also shares a value inside groups of four lanes: DS_BPERMUTE with the byte address (lane << 2) & 0x70
+    // reads lane (lane & 0x1C) of the lane's own 32-lane half, so lane 37 reads lane 36 and not lane 4.
+    [Fact]
+    public void BackwardPermute_ReadsInsideTheLanesOwnHalf()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAddU32", 3, Operand(100), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VLshlrevB32", 6, Operand(2), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VAndB32", 6, Operand(0x70), Gen5Operand.Vector(6)));
+        Add(DataShare(0, "DsBpermuteB32", false, [Gen5Operand.Vector(6), Gen5Operand.Vector(3)], [4]));
+
+        var lanes = Run();
+        for (uint lane = 0; lane < 64; lane++)
+            Assert.Equal(100 + (lane & 32) + (lane & 0x1C), lanes[lane]);
+    }
+
+    // The refit counts the finished lanes of each group of four: VCC shifted right by (lane & 60) as a 64-bit value,
+    // masked to four bits and counted. Lanes 32-63 shift by 32 or more.
+    [Fact]
+    public void AWideMaskShiftedPerLane_CountsItsGroupOfFour()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAndB32", 3, Operand(5), Gen5Operand.Vector(2)));
+        Add(Vopc(0, "VCmpNeU32", Operand(0), 3));
+        Add(Vop2(0, "VAndB32", 10, Operand(60), Gen5Operand.Vector(2)));
+        Add(new Gen5ShaderInstruction(0, Gen5ShaderEncoding.Vop3, "VLshrrevB64", [0u, 0u],
+            [Gen5Operand.Vector(10), Gen5Operand.Scalar(Vcc)], [Gen5Operand.Vector(11)], new Gen5Vop3Control(0, 0, 0, false, 0, null)));
+        Add(Vop2(0, "VAndB32", 11, Operand(15), Gen5Operand.Vector(11)));
+        Add(new Gen5ShaderInstruction(0, Gen5ShaderEncoding.Vop3, "VBcntU32B32", [0u, 0u],
+            [Gen5Operand.Vector(11), Operand(0)], [Gen5Operand.Vector(4)], new Gen5Vop3Control(0, 0, 0, false, 0, null)));
+
+        var lanes = Run();
+        for (uint lane = 0; lane < 64; lane++)
+        {
+            var group = lane & 60;
+            var expected = Enumerable.Range((int)group, 4).Count(member => (member & 5) != 0);
+            Assert.Equal((uint)expected, lanes[lane]);
+        }
+    }
+
     [Theory]
     [InlineData(40u, 140u)]
     [InlineData(3u, 103u)]

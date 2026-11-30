@@ -8,6 +8,11 @@ namespace SharpEmu.ShaderCompiler.Vulkan;
 
 public static partial class Gen5SpirvTranslator
 {
+    // LOCAL DIAGNOSTIC: the SHARPEMU_DIAG_LOOP_STEPS entries of one program, for its translation cache key.
+    public static string DiagLoopStepOverridesOf(ulong hash) =>
+        CompilationContext.LoopStepOverridesOf(hash) + (CompilationContext.DiagEmulatedWave64(hash) ? ";wave64=emulated" : "") +
+        (CompilationContext.DiagStoreDataOf(hash) is { Length: > 0 } store ? ";store=" + store : "");
+
     private const uint VectorRegisterCount = 512;
     private const uint LdsDwordCount = 8192;
     // Graphics stages model LDS as a per-invocation Private array rather than
@@ -105,6 +110,73 @@ public static partial class Gen5SpirvTranslator
                 out var maxSteps) && maxSteps >= 0
                 ? maxSteps
                 : 100_000;
+
+        // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_LOOP_STEPS=<hash>@<pc>=<steps>[,...] (hex hash and pc) replaces the guard of the loop
+        // whose header starts at <pc> in program <hash>, so a dispatch's time shows which of its loops runs to the guard. Only
+        // the listed programs translate differently: TranslationDiskCache keys them by LoopStepOverridesOf.
+        private static readonly Dictionary<(ulong Hash, uint Pc), int> _loopStepOverrides = ParseLoopStepOverrides(
+            Environment.GetEnvironmentVariable("SHARPEMU_DIAG_LOOP_STEPS"));
+
+        private static Dictionary<(ulong Hash, uint Pc), int> ParseLoopStepOverrides(string? text)
+        {
+            var overrides = new Dictionary<(ulong Hash, uint Pc), int>();
+            foreach (var entry in (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var at = entry.IndexOf('@');
+                var equals = entry.IndexOf('=');
+                if (at > 0 && equals > at &&
+                    ulong.TryParse(entry.AsSpan(0, at), System.Globalization.NumberStyles.HexNumber, null, out var hash) &&
+                    uint.TryParse(entry.AsSpan(at + 1, equals - at - 1).TrimStart("0x"), System.Globalization.NumberStyles.HexNumber, null, out var pc) &&
+                    int.TryParse(entry.AsSpan(equals + 1), out var steps) && steps >= 0)
+                {
+                    overrides[(hash, pc)] = steps;
+                }
+            }
+
+            return overrides;
+        }
+
+        // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_WAVE64_EMULATED_HASH=<hash>[,...] (hex) keeps the listed wave64 programs off paired
+        // lanes and half waves, so a dispatch's behaviour can be compared across lowerings.
+        private static readonly HashSet<ulong> _diagEmulatedWave64 = (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_WAVE64_EMULATED_HASH") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(text => ulong.TryParse(text.Replace("0x", "", StringComparison.OrdinalIgnoreCase), System.Globalization.NumberStyles.HexNumber, null, out var hash) ? hash : 0)
+            .Where(hash => hash != 0).ToHashSet();
+
+        internal static bool DiagEmulatedWave64(ulong hash) => _diagEmulatedWave64.Contains(hash);
+
+        // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_STORE_DATA=<hash>@<pc>=<first vgpr>[,...] (hex hash and pc, decimal vgpr) makes the
+        // buffer store at <pc> of program <hash> write the registers from <first vgpr> on instead of its own data, so a binding
+        // dump (SHARPEMU_DIAG_BINDINGS_DUMP_DIR) shows what the program held there.
+        private static readonly Dictionary<(ulong Hash, uint Pc), uint> _diagStoreData = ParseDiagStoreData(
+            Environment.GetEnvironmentVariable("SHARPEMU_DIAG_STORE_DATA"));
+
+        private static Dictionary<(ulong Hash, uint Pc), uint> ParseDiagStoreData(string? text)
+        {
+            var entries = new Dictionary<(ulong Hash, uint Pc), uint>();
+            foreach (var entry in (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var at = entry.IndexOf('@');
+                var equals = entry.IndexOf('=');
+                if (at > 0 && equals > at &&
+                    ulong.TryParse(entry.AsSpan(0, at), System.Globalization.NumberStyles.HexNumber, null, out var hash) &&
+                    uint.TryParse(entry.AsSpan(at + 1, equals - at - 1), System.Globalization.NumberStyles.HexNumber, null, out var pc) &&
+                    uint.TryParse(entry.AsSpan(equals + 1).TrimStart('v'), out var register) && register < 256)
+                {
+                    entries[(hash, pc)] = register;
+                }
+            }
+
+            return entries;
+        }
+
+        internal static string DiagStoreDataOf(ulong hash) =>
+            string.Join(",", _diagStoreData.Where(entry => entry.Key.Hash == hash).OrderBy(entry => entry.Key.Pc)
+                .Select(entry => $"{entry.Key.Pc:X}=v{entry.Value}"));
+
+        internal static string LoopStepOverridesOf(ulong hash) =>
+            string.Join(",", _loopStepOverrides.Where(entry => entry.Key.Hash == hash).OrderBy(entry => entry.Key.Pc)
+                .Select(entry => $"{entry.Key.Pc:X}={entry.Value}"));
 
         // Diagnostic coverage probe. When enabled, every selected MRT export
         // writes opaque magenta while preserving the shader's control flow,
@@ -2560,7 +2632,8 @@ public static partial class Gen5SpirvTranslator
             var mergeLabel = _module.AllocateId();
             _structuredLoopMerge = mergeLabel;
             _structuredLoopContinue = continueLabel;
-            var loopGuard = _maxDispatcherSteps > 0 ? NewLoopGuard() : 0u;
+            var loopSteps = LoopSteps(blocks[header].StartPc);
+            var loopGuard = loopSteps > 0 ? NewLoopGuard() : 0u;
             if (loopGuard != 0)
             {
                 Store(loopGuard, UInt(0));
@@ -2600,11 +2673,11 @@ public static partial class Gen5SpirvTranslator
                 again = _module.AddInstruction(SpirvOp.LogicalOr, _boolType, again, continued);
             }
 
-            if (_maxDispatcherSteps > 0)
+            if (loopGuard != 0)
             {
                 var steps = IAdd(Load(_uintType, loopGuard), UInt(1));
                 Store(loopGuard, steps);
-                var withinLimit = _module.AddInstruction(SpirvOp.ULessThan, _boolType, steps, UInt((uint)_maxDispatcherSteps));
+                var withinLimit = _module.AddInstruction(SpirvOp.ULessThan, _boolType, steps, UInt((uint)loopSteps));
                 again = _module.AddInstruction(SpirvOp.LogicalAnd, _boolType, again, withinLimit);
             }
 
@@ -2734,7 +2807,8 @@ public static partial class Gen5SpirvTranslator
             var loopMerge = _module.AllocateId();
             // Each loop counts its own iterations from zero, so the budget neither carries from
             // one loop to the next nor lets an inner loop reset its parent's count.
-            var loopGuard = _maxDispatcherSteps > 0 ? NewLoopGuard() : 0u;
+            var loopSteps = LoopSteps(blocks[header].StartPc);
+            var loopGuard = loopSteps > 0 ? NewLoopGuard() : 0u;
             if (singleBlock)
             {
                 var enters = LogicalAnd(Load(_boolType, _programActive),
@@ -2785,13 +2859,13 @@ public static partial class Gen5SpirvTranslator
                 _boolType,
                 Load(_boolType, _programActive),
                 _module.AddInstruction(SpirvOp.IEqual, _boolType, Load(_uintType, _programCounter), UInt((uint)header)));
-            if (_maxDispatcherSteps > 0)
+            if (loopGuard != 0)
             {
                 // The dispatcher's safety valve, counted per loop iteration: a mistranslated
                 // exit ends the invocation instead of wedging the GPU queue.
                 var steps = IAdd(Load(_uintType, loopGuard), UInt(1));
                 Store(loopGuard, steps);
-                var withinLimit = _module.AddInstruction(SpirvOp.ULessThan, _boolType, steps, UInt((uint)_maxDispatcherSteps));
+                var withinLimit = _module.AddInstruction(SpirvOp.ULessThan, _boolType, steps, UInt((uint)loopSteps));
                 again = _module.AddInstruction(SpirvOp.LogicalAnd, _boolType, again, withinLimit);
             }
 
@@ -4191,6 +4265,13 @@ public static partial class Gen5SpirvTranslator
             out string error)
         {
             error = string.Empty;
+            if (_diagStoreData.Count != 0 && instruction.Opcode.StartsWith("BufferStore", StringComparison.Ordinal) &&
+                _diagStoreData.TryGetValue((_request.Hash, instruction.Pc), out var diagData))
+            {
+                Console.Error.WriteLine($"[PERF][DIAG_STORE] hash=0x{_request.Hash:X16} pc=0x{instruction.Pc:X} data=v{diagData} (was v{control.VectorData})");
+                control = control with { VectorData = diagData };
+            }
+
             var info = _request.Resources.Info;
             if (bindingIndex < 0 || bindingIndex >= info.Buffers.Count)
             {
@@ -10329,6 +10410,19 @@ public static partial class Gen5SpirvTranslator
         }
 
         // One counter per loop, declared on first use and stored 0 on entry by the caller.
+        // The guard of the loop whose header starts at headerPc: SHARPEMU_DIAG_LOOP_STEPS or SHARPEMU_SHADER_MAX_STEPS.
+        private int LoopSteps(uint headerPc)
+        {
+            if (_loopStepOverrides.Count == 0 || !_loopStepOverrides.Keys.Any(key => key.Hash == _request.Hash))
+            {
+                return _maxDispatcherSteps;
+            }
+
+            var steps = _loopStepOverrides.TryGetValue((_request.Hash, headerPc), out var value) ? value : _maxDispatcherSteps;
+            Console.Error.WriteLine($"[PERF][LOOP_STEPS] hash=0x{_request.Hash:X16} header=0x{headerPc:X} steps={steps}");
+            return steps;
+        }
+
         private uint NewLoopGuard()
         {
             var guard = _module.AddGlobalVariable(

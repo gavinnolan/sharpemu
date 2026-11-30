@@ -1758,6 +1758,10 @@ internal static unsafe partial class VulkanVideoPresenter
                 throw SubmissionScheduler.Fatal($"A storage buffer range or the device alignment is unsupported: buffer={slot} size=0x{size:X} alignment={alignment} hash=0x{program.Hash:X16}.");
             }
 
+            // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_BINDINGS_HASH, before this binding marks its range written.
+            if (Diagnostics.BindingTrace.Selects(program.Hash))
+                Diagnostics.BindingTrace.Record(_guestBacking, slot, address, size, resource.Written,
+                    _worker ? "worker" : _bufferCache.HasGpuDirtyBytes(address, size) ? "yes" : "no");
             var (buffer, offset, available) = ObtainStorageBuffer(address, size, resource, bufferIdentifier, program.Hash);
             var bufferHandle = buffer.Handle;
             _presenter.TraceBufferParameter(program.Hash, slot, address, size, bufferHandle.Handle, offset, resource.Written);

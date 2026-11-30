@@ -284,6 +284,11 @@ public static partial class Gen5SpirvTranslator
             {
                 _waveLowering = new NativeWave32Lowering(this);
             }
+            else if (DiagEmulatedWave64(request.Hash))
+            {
+                // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_WAVE64_EMULATED_HASH runs the listed programs through the emulated lowering.
+                _waveLowering = new EmulatedWave64Lowering(this);
+            }
             else if (_stage == Gen5SpirvStage.Compute &&
                      request.HostComputeSubgroup32 &&
                      CanRunHalfWaves(request, _physicalAxisOfLogical))

@@ -31,4 +31,20 @@ internal static class GpuWriteLog
 
         return "none";
     }
+
+    // Every distinct shader whose large write overlaps [address, address + size), newest first, with its newest age.
+    public static string DescribeWriters(ulong address, ulong size)
+    {
+        var last = Interlocked.Read(ref _next);
+        var seen = new List<string>();
+        var shaders = new HashSet<ulong>();
+        for (var back = 0L; back < Capacity && back < last && shaders.Count < 6; back++)
+        {
+            var (start, length, shader, kind) = Entries[(int)((ulong)(last - back) % Capacity)];
+            if (length == 0 || start >= address + size || address >= start + length || !shaders.Add(shader)) continue;
+            seen.Add(FormattableString.Invariant($"{kind}:0x{shader:X16}@{back}"));
+        }
+
+        return seen.Count == 0 ? "none" : string.Join("|", seen);
+    }
 }

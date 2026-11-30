@@ -166,6 +166,10 @@ internal static unsafe partial class VulkanVideoPresenter
                 using var collectScope = RenderPhaseProfile.Measure(RenderPhaseProfile.Phase.Collect);
                 CollectCompletedGuestSubmissions(waitForOldest: false);
             }
+            // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_BINDINGS_DUMP_DIR writes traced bindings once the GPU has finished with them.
+            Diagnostics.BindingTrace.CurrentFrame++;
+            if (!_deviceLost && Diagnostics.BindingTrace.HasPendingDumps)
+                Diagnostics.BindingTrace.TakeDumps(_bufferCache.TrySynchronizeCpuRead, _guestBacking, Diagnostics.BindingTrace.CurrentFrame);
             var renderWorkDeadline = _renderWorkBudgetTicks > 0
                 ? System.Diagnostics.Stopwatch.GetTimestamp() + _renderWorkBudgetTicks
                 : long.MaxValue;

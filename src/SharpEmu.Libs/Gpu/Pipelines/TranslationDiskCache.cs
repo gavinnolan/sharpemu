@@ -138,7 +138,9 @@ internal static class TranslationDiskCache
     private static bool RuntimeOnlyVariable(string upper) => upper is
         "SHARPEMU_DIAG_SKIP_FAULT_RIP" or "SHARPEMU_DIAG_SKIP_COMPUTE_HASH" or "SHARPEMU_IGNORE_INT41" or
         "SHARPEMU_GPU_CHECKPOINTS" or "SHARPEMU_DEVICE_FAULT_REPORT" or "SHARPEMU_LINKED_COMPILE_MARGIN_GB" or
-        "SHARPEMU_SHADER_PREWARM_WAIT" or "SHARPEMU_STRICT_COMPUTE" or "SHARPEMU_SKIP_RT" or "SHARPEMU_DIAG_COMPUTE_WAIT";
+        "SHARPEMU_SHADER_PREWARM_WAIT" or "SHARPEMU_STRICT_COMPUTE" or "SHARPEMU_SKIP_RT" or "SHARPEMU_DIAG_COMPUTE_WAIT" or
+        // Keyed per program below: only the programs it lists translate differently.
+        "SHARPEMU_DIAG_LOOP_STEPS" or "SHARPEMU_DIAG_WAVE64_EMULATED_HASH" or "SHARPEMU_DIAG_STORE_DATA";
 
     internal static bool AddressSelectsTranslation(string name) =>
         Array.IndexOf(AddressSelectingVariables, name.ToUpperInvariant()) >= 0;
@@ -186,6 +188,7 @@ internal static class TranslationDiskCache
 
                 writer.Write((int)programKey.Stage);
                 writer.Write(programKey.Hash);
+                if (SharpEmu.ShaderCompiler.Vulkan.Gen5SpirvTranslator.DiagLoopStepOverridesOf(programKey.Hash) is { Length: > 0 } loopSteps) writer.Write(loopSteps);
                 writer.Write(programKey.UserDataCount);
                 writer.Write(programKey.CodeSize);
                 writer.Write(programKey.ContinuationAddressOffset);

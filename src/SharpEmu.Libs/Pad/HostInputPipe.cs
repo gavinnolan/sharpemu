@@ -57,6 +57,13 @@ internal static class HostInputPipe
             return;
         }
 
+        if (parts is ["renderdoc"])
+        {
+            // LOCAL DIAGNOSTIC: the next complete guest frame goes to RenderDoc (SHARPEMU_RENDERDOC=1), as F12 does.
+            SharpEmu.Libs.VideoOut.RenderDocCapture.RequestCapture();
+            return;
+        }
+
         if (parts.Length < 2 || !TryParseKey(parts[1], out var key))
         {
             return;

@@ -1937,6 +1937,10 @@ internal static unsafe partial class VulkanVideoPresenter
             new(SharpEmu.Logging.HostSystemInfo.GetMemoryAvailability);
         private volatile bool _linkedAdmissionClosed;
 
+        // A linked compute dispatch waits for its module unless SHARPEMU_COMPUTE_CALL_FALLBACK=1 (RenderExecutor), so
+        // its compile is admitted as one a queue waits for.
+        private static readonly bool _linkedComputeWaits = Environment.GetEnvironmentVariable("SHARPEMU_COMPUTE_CALL_FALLBACK") != "1";
+
         // Boot prewarm asks once. Demand and background work retry until admitted or shutdown closes admission.
         private bool WaitForLinkedAdmission(ulong hash, long spirvBytes, LinkedCompileAdmission.Source source = LinkedCompileAdmission.Source.Demand)
         {
@@ -2126,7 +2130,8 @@ internal static unsafe partial class VulkanVideoPresenter
                     // needs hundreds of times the module's size while it compiles, and several large compiles at once run
                     // the host out of memory (NVVM then fails the pipeline).
                     var gated = started.Linked || started.SpirvBytes >= LargeComputeSpirvBytes;
-                    var linkedAdmitted = gated && WaitForLinkedAdmission(started.Hash, started.SpirvBytes);
+                    var linkedAdmitted = gated && WaitForLinkedAdmission(started.Hash, started.SpirvBytes,
+                        _linkedComputeWaits ? LinkedCompileAdmission.Source.WaitedDemand : LinkedCompileAdmission.Source.Demand);
                     if (gated && !linkedAdmitted)
                     {
                         return default;

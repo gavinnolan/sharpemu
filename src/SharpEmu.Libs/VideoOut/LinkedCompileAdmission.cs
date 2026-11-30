@@ -12,10 +12,13 @@ namespace SharpEmu.Libs.VideoOut;
 // running, still holds its own estimate (0.7 GB per MB of SPIR-V) plus a margin. A compile whose estimate reaches the
 // margin starts only while no other one that large runs, and while the free commit cannot be read, one compile runs at
 // a time.
+// A compile a guest queue waits for (WaitedDemand: a compute dispatch is never skipped, see RenderExecutor) starts
+// while no other linked compile runs, whatever the free commit: held back, it holds the queue that would release the
+// memory it waits for, and the game stops until something else frees enough.
 internal sealed class LinkedCompileAdmission(Func<HostMemoryAvailability> readMemory)
 {
     internal enum Result { Admitted, Wait, WaitForRam }
-    internal enum Source { Demand, BootPrewarm, BackgroundPrewarm }
+    internal enum Source { Demand, BootPrewarm, BackgroundPrewarm, WaitedDemand }
 
     internal const long BytesPerSpirvByte = 700;
     // SHARPEMU_LINKED_COMPILE_MARGIN_GB (default 4): the free commit kept beside running linked compiles. A 2 MB module

@@ -52,6 +52,8 @@ public sealed partial class GuestImageCache
             RefreshBudget(tick, force: true);
             Console.Error.WriteLine($"[PERF][DEVICE_MEMORY] tick={tick}{DescribeDeviceMemory()}{DescribeMemoryBreakdown()}");
             Console.Error.WriteLine($"[PERF][HOST_MEMORY] {DescribeHostMemory()}");
+            Console.Error.WriteLine($"[PERF][MANAGED_ALLOCATIONS] {SharpEmu.Libs.Diagnostics.AllocationTally.TakeReport(12)}");
+            SharpEmu.Libs.Diagnostics.AllocationTally.Start();
         }
 
         var exhaustions = _device.DeviceLocalExhaustions;

@@ -80,6 +80,7 @@ internal static unsafe partial class VulkanVideoPresenter
         }
 
         private static long _unchangedLogged;
+        private static long _changedLogged;
 
         // changed: whether the bytes differ from guest memory before the round trip (null when not compared).
         public static void NoteRead(int kind, long ticks, ulong address, string site, bool? changed = null)
@@ -89,7 +90,14 @@ internal static unsafe partial class VulkanVideoPresenter
             var totals = _sites.GetOrAdd(site + "/" + KindName(kind), static _ => new long[3]);
             Interlocked.Increment(ref totals[0]);
             Interlocked.Add(ref totals[1], ticks);
-            if (changed == true) Interlocked.Increment(ref totals[2]);
+            if (changed == true)
+            {
+                Interlocked.Increment(ref totals[2]);
+                var logged = Interlocked.Increment(ref _changedLogged);
+                if (logged <= 40 || logged % 1000 == 0)
+                    Console.Error.WriteLine(FormattableString.Invariant(
+                        $"[PERF][ROUND_TRIP_CHANGED] n={logged} site={site}/{KindName(kind)} address=0x{address:X} writer={Diagnostics.GpuWriteLog.Describe(address)}"));
+            }
             if (changed == false)
             {
                 var logged = Interlocked.Increment(ref _unchangedLogged);

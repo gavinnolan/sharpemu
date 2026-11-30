@@ -439,6 +439,98 @@ public class Wave64HalfMaskDeviceTests(HeadlessVulkanFixture fixture) : IClassFi
             Assert.Equal(skip ? 0u : (lane & 3) + 1, lanes[lane]);
     }
 
+    // 0x29A4F3336A76C03A also loads float constants into VCC_LO (s106) with S_BUFFER_LOAD and multiplies by them, then uses
+    // VCC as a lane mask again (s_mov_b64 vcc, s[36:37]; s_mov_b64 exec, vcc): VCC must hold any scalar value in between.
+    [Fact]
+    public void VccLowHalf_HoldsAScalarConstantBetweenMaskUses()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(MoveVector(0, 3, 0x40000000));
+        Add(Sop1(0, "SMovB64", 20, Gen5Operand.Scalar(Exec)));
+        Add(Vopc(0, "VCmpLtU32", Operand(40), 2));
+        Add(Sop1(0, "SMovB64", 22, Gen5Operand.Scalar(Vcc)));
+        Add(Sop1(0, "SMovB32", Vcc, Operand(0x40400000)));
+        Add(Vop2(0, "VMulF32", 4, Gen5Operand.Scalar(Vcc), Gen5Operand.Vector(3)));
+        Add(Sop1(0, "SMovB64", Vcc, Gen5Operand.Scalar(22)));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(Vcc)));
+        Add(Vop2(0, "VAddF32", 4, Operand(0x3F800000), Gen5Operand.Vector(4)));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(20)));
+
+        var lanes = Run();
+        for (uint lane = 0; lane < 64; lane++)
+            Assert.Equal(lane > 40 ? 0x40E00000u : 0x40C00000u, lanes[lane]);
+    }
+
+    // The control flow of GTA VI's scatter compute 0x29A4F3336A76C03A: an early exit for the lanes past the item count, an
+    // outer loop whose header narrows EXEC with V_CMPX and leaves on EXECZ, an and-saveexec if/else in its body, and an inner
+    // loop of the same shape with a skip inside. Each inner pass counts once in a scalar register, so a loop that keeps
+    // running after every lane left shows as a count far past the 21 passes the wave makes (3 outer x 7 inner).
+    [Fact]
+    public void NestedExecLoops_EndWhenTheirLastLaneLeaves()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAndB32", 3, Operand(3), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VAndB32", 15, Operand(1), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VAndB32", 16, Operand(7), Gen5Operand.Vector(2)));
+        Add(MoveVector(0, 4, 0));
+        Add(Sop1(0, "SMovB32", 40, Operand(0)));
+        Add(Sop1(0, "SMovB32", 38, Operand(0)));
+        Add(Vopc(0, "VCmpxGtU32", Operand(48), 2));
+        var early = Add(Branch(0, "SCbranchExecz", 0));
+        var outer = Add(Vopc(0, "VCmpLtU32", Gen5Operand.Scalar(38), 15));
+        Add(Vopc(0, "VCmpxLtU32", Gen5Operand.Scalar(38), 3));
+        var outerBreak = Add(Branch(0, "SCbranchExecz", 0));
+        Add(Sop1(0, "SAndSaveexecB64", 20, Gen5Operand.Scalar(Vcc)));
+        var skipThen = Add(Branch(0, "SCbranchExecz", 0));
+        Add(Vop2(0, "VAddU32", 4, Operand(100), Gen5Operand.Vector(4)));
+        var elseStart = Add(Sop2(0, "SAndn2B64", Exec, Gen5Operand.Scalar(20), Gen5Operand.Scalar(Exec)));
+        Point(skipThen, elseStart);
+        var skipElse = Add(Branch(0, "SCbranchExecz", 0));
+        Add(Vop2(0, "VAddU32", 4, Operand(1000), Gen5Operand.Vector(4)));
+        var join = Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(20)));
+        Point(skipElse, join);
+        Add(Sop1(0, "SMovB32", 27, Operand(0)));
+        var inner = Add(Vopc(0, "VCmpxLtU32", Gen5Operand.Scalar(27), 16));
+        var innerBreak = Add(Branch(0, "SCbranchExecz", 0));
+        Add(Sop1(0, "SMovB64", 36, Gen5Operand.Scalar(Exec)));
+        Add(Sop2(0, "SAddU32", 40, Gen5Operand.Scalar(40), Operand(1)));
+        Add(Vop2(0, "VAddU32", 4, Operand(1), Gen5Operand.Vector(4)));
+        Add(Vopc(0, "VCmpxNeU32", Operand(0), 2));
+        var bodySkip = Add(Branch(0, "SCbranchExecz", 0));
+        Add(Vop2(0, "VAddU32", 4, Operand(16), Gen5Operand.Vector(4)));
+        var bodyJoin = Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(36)));
+        Point(bodySkip, bodyJoin);
+        Add(Sop2(0, "SAddI32", 27, Gen5Operand.Scalar(27), Operand(1)));
+        var innerBack = Add(Branch(0, "SBranch", 0));
+        Point(innerBack, inner);
+        var innerExit = Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(20)));
+        Point(innerBreak, innerExit);
+        Add(Sop2(0, "SAddI32", 38, Gen5Operand.Scalar(38), Operand(1)));
+        var outerBack = Add(Branch(0, "SBranch", 0));
+        Point(outerBack, outer);
+        var exit = Add(Sop1(0, "SMovB64", Exec, AllLanes));
+        Point(outerBreak, exit);
+        Point(early, exit);
+        Add(MoveVectorFromScalar(0, 6, 40));
+        Add(Vop2(0, "VLshlrevB32", 6, Operand(16), Gen5Operand.Vector(6)));
+        Add(Vop2(0, "VOrB32", 4, Gen5Operand.Vector(4), Gen5Operand.Vector(6)));
+
+        var lanes = Run();
+        for (uint lane = 0; lane < 64; lane++)
+        {
+            var expected = 0u;
+            if (lane < 48)
+            {
+                for (var pass = 0u; pass < (lane & 3); pass++)
+                    expected += (pass < (lane & 1) ? 100u : 1000u) + (lane & 7) * (lane != 0 ? 17u : 1u);
+            }
+
+            Assert.Equal((21u << 16) | expected, lanes[lane]);
+        }
+    }
+
     // The GTA VI BVH refit (0x1E40E10481BEB9B0) opens with this loop: each pass takes one lane's register index, moves
     // that register through M0 for the lanes sharing it and drops them, until no lane is left (at most four passes).
     [Fact]

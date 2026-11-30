@@ -95,5 +95,6 @@ public sealed unsafe partial class GuestBufferCache
         // The bind completes here, on the host, before the write below is recorded or submitted.
         _sparseTable?.Cover(firstPage * sizeof(ulong), (ulong)bytes.Length);
         WriteDataBuffer(_bdaPageTable, firstPage * sizeof(ulong), bytes);
+        Diagnostics.PageTableShadow.Write(firstPage, entries);
     }
 }

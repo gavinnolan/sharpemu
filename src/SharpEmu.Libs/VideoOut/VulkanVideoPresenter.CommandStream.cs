@@ -629,16 +629,27 @@ internal static unsafe partial class VulkanVideoPresenter
             public string DescribeReadRange(ulong address, ulong size) => inner.DescribeReadRange(address, size);
         }
 
+        // The interpreter method that read, and the host method it called that did the read when it was not the interpreter itself.
         private static string ReadSite()
         {
+            string? host = null;
             foreach (var frame in new System.Diagnostics.StackTrace(2, false).GetFrames())
             {
-                if (frame.GetMethod() is { DeclaringType: { } type } method &&
-                    type.Name.StartsWith(nameof(SharpEmu.Libs.Gpu.GpuCommands.GpuCommandInterpreter), StringComparison.Ordinal) &&
-                    method.Name is not ("ReadDword" or "ReadQword" or "ReadBytes" or "ReadWaitOperand"))
+                if (frame.GetMethod() is not { DeclaringType: { } type } method) continue;
+                if (type.Name.StartsWith(nameof(SharpEmu.Libs.Gpu.GpuCommands.GpuCommandInterpreter), StringComparison.Ordinal))
                 {
-                    return method.Name;
+                    if (method.Name is "ReadDword" or "ReadQword" or "ReadBytes" or "ReadWaitOperand")
+                    {
+                        host = null;
+                        continue;
+                    }
+
+                    return host is null ? method.Name : method.Name + "<" + host;
                 }
+
+                if (method.Name is not ("ReadOnRenderThread" or "ReadOnCommandThread" or "TryReadGuest" or "TryReadGuestOperand" or
+                    "TryReadGuestWaitOperand" or "TryRead"))
+                    host = type.Name + "." + method.Name;
             }
 
             return "unknown";
@@ -829,6 +840,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
         private void BeginSubmissionContext(int queueId, ulong submissionId)
         {
+            Diagnostics.GpuWriteLog.NoteBarrier(submission: true);
             if (_occlusionQueueId != queueId)
                 _recording?.EndRendering();
             _occlusionQueueId = queueId;
@@ -935,6 +947,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 _commandThread!.EnqueueDeferred(AgcExports.GlobalBarrierWork.Instance, isDraw: false);
                 return;
             }
+            Diagnostics.GpuWriteLog.NoteBarrier(submission: false);
             // Inside a rendering scope whose draws only wrote attachments, the barrier matters only
             // to what runs after the scope: everything before the scope is ordered by the barrier
             // BeginRendering records, and a draw that stores to memory ends a deferred scope first.

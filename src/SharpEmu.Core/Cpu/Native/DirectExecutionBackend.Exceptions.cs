@@ -135,7 +135,7 @@ public sealed partial class DirectExecutionBackend
 			if (exceptionCode == 3221225477u && _diagSkipFaultRips.Contains(rip) &&
 				TryReadFaultingInstruction(rip, out var diagInstruction))
 			{
-				Console.Error.WriteLine($"[LOADER][WARN] DIAG skipped the crash write at 0x{rip:X16}");
+				Console.Error.WriteLine($"[LOADER][WARN] DIAG skipped the faulting access at 0x{rip:X16} ({diagInstruction}) target=0x{exceptionRecord->ExceptionInformation[1]:X16}");
 				WriteCtxU64(contextRecord, CTX_RIP, rip + (ulong)diagInstruction.Length);
 				return -1;
 			}

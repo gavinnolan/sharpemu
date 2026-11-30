@@ -19,17 +19,29 @@ internal static class GpuWriteLog
         Entries[slot] = (address, size, shader, kind);
     }
 
+    private static long _barrierAt = -1;
+    private static long _submitAt = -1;
+
+    // A guest barrier (partial flush, cache event, acquire) or a submission reached the render thread: writes logged after it
+    // are not ordered before a command-processor read behind it on the hardware.
+    public static void NoteBarrier(bool submission)
+    {
+        if (!CommandThreadTally.Enabled) return;
+        Volatile.Write(ref submission ? ref _submitAt : ref _barrierAt, Interlocked.Read(ref _next));
+    }
+
     public static string Describe(ulong address)
     {
         var last = Interlocked.Read(ref _next);
+        var order = FormattableString.Invariant($" barrier_age={last - Volatile.Read(ref _barrierAt)} submit_age={last - Volatile.Read(ref _submitAt)}");
         for (var back = 0L; back < Capacity && back < last; back++)
         {
             var (start, size, shader, kind) = Entries[(int)((ulong)(last - back) % Capacity)];
             if (address >= start && address - start < size)
-                return FormattableString.Invariant($"{kind} base=0x{start:X} size=0x{size:X} shader=0x{shader:X16} age={back}");
+                return FormattableString.Invariant($"{kind} base=0x{start:X} size=0x{size:X} shader=0x{shader:X16} age={back}") + order;
         }
 
-        return "none";
+        return "none" + order;
     }
 
     // Every distinct shader whose large write overlaps [address, address + size), newest first, with its newest age.

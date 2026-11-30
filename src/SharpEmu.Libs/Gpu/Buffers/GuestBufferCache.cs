@@ -2736,6 +2736,7 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
             }
 
             WriteDataBuffer(_bdaPageTable, first * sizeof(ulong), MemoryMarshal.AsBytes<ulong>(addresses));
+            Diagnostics.PageTableShadow.Write(first, addresses);
         }
         else
         {
@@ -2752,6 +2753,7 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
             else
             {
                 _bdaPageTable.Fill(first * sizeof(ulong), sizePages * sizeof(ulong), 0);
+                Diagnostics.PageTableShadow.Clear(first, sizePages);
             }
         }
     }
@@ -2819,6 +2821,21 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
         {
             _retireAfterPreparation.Add(bufferIdentifier);
             return;
+        }
+
+        if (Diagnostics.PageTableShadow.Enabled && _registry.TryGetBuffer(bufferIdentifier) is { } retired)
+        {
+            var (cpuAddress, size, deviceAddress) = (retired.CpuAddress, retired.Size, retired.DeviceAddress);
+            Diagnostics.PageTableShadow.CheckDestroyed(cpuAddress, size, deviceAddress, "retirement-queued");
+            if (_scheduler.Active)
+            {
+                _scheduler.QueueCompletionAction(() =>
+                {
+                    Diagnostics.PageTableShadow.CheckDestroyed(cpuAddress, size, deviceAddress, "destroyed");
+                    _registry.CompleteRetirement(bufferIdentifier);
+                });
+                return;
+            }
         }
 
         if (_scheduler.Active)

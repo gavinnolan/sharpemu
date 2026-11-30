@@ -132,6 +132,7 @@ internal static unsafe class DeviceFaultReport
                     report.AppendLine(
                         $"[GPU][FAULT] address[{index}] type={address.AddressType} reported=0x{address.ReportedAddress:X16} precision=0x{address.AddressPrecision:X}");
                     DescribeBuffers(report, live, released, address.ReportedAddress);
+                    report.AppendLine("[GPU][FAULT]   " + Diagnostics.PageTableShadow.Describe(address.ReportedAddress));
                 }
 
                 for (var index = 0u; index < counts.VendorInfoCount; index++)

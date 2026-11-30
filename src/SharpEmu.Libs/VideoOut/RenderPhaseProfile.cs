@@ -584,6 +584,7 @@ internal static class RenderPhaseProfile
         Console.Error.WriteLine(SharpEmu.Libs.Gpu.Vulkan.BarrierTally.TakeReport());
         Console.Error.WriteLine(SharpEmu.Libs.Gpu.Rendering.PendingGpuWrites.TakeReport());
         Console.Error.WriteLine(SharpEmu.Libs.Diagnostics.CommandThreadTally.TakeReport());
+        Console.Error.WriteLine("[PERF][BDA_IMPORT] " + SharpEmu.Libs.Gpu.Buffers.BackingImportWorker.LatestSummary());
         Console.Error.WriteLine(SharpEmu.Libs.VideoOut.VulkanVideoPresenter.RoundTripTotals.TakeSitesReport());
         Console.Error.WriteLine(SharpEmu.Libs.Diagnostics.DispatchRunTally.TakeReport());
         Console.Error.WriteLine(SharpEmu.Libs.Agc.AgcExports.TakeResolvePoolReport());

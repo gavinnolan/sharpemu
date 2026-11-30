@@ -230,6 +230,7 @@ public sealed partial class GpuCommandInterpreter
                 return;
             }
 
+            if (Diagnostics.CommandThreadTally.Enabled) Diagnostics.CommandThreadTally.NoteCpuDrawArguments(registersNeedArguments ? 0 : 3);
             var vertexCount = ReadDword(argumentsAddress);
             var instanceCount = ReadDword(argumentsAddress + 4);
             var startVertex = ReadDword(argumentsAddress + 8);
@@ -244,7 +245,9 @@ public sealed partial class GpuCommandInterpreter
             return;
         }
 
-        if (!registersNeedArguments && _host.ResolvesIndirectDrawOnGpu && IndexTypeAndSize is 0 or 1 && TryGetGpuIndexRange(out var gpuIndexCount))
+        var periodicSample = false;
+        if (!registersNeedArguments && _host.ResolvesIndirectDrawOnGpu && IndexTypeAndSize is 0 or 1 &&
+            TryGetGpuIndexRange(out var gpuIndexCount, out periodicSample))
         {
             WriteDrawRegister(locations.DrawIndex, drawIndex);
             // The host reads the five arguments on the GPU. It draws from the whole index
@@ -260,6 +263,9 @@ public sealed partial class GpuCommandInterpreter
             return;
         }
 
+        if (Diagnostics.CommandThreadTally.Enabled)
+            Diagnostics.CommandThreadTally.NoteCpuDrawArguments(registersNeedArguments ? 0 :
+                !_host.ResolvesIndirectDrawOnGpu || IndexTypeAndSize > 1 ? 3 : periodicSample ? 2 : 1);
         var indexCountPerInstance = ReadDword(argumentsAddress);
         var indexedInstanceCount = ReadDword(argumentsAddress + 4);
         var startIndex = ReadDword(argumentsAddress + 8);
@@ -331,8 +337,10 @@ public sealed partial class GpuCommandInterpreter
     private readonly Dictionary<ulong, ulong> _indexExtents = new();
     private uint _indexExtentDraws;
 
-    private bool TryGetGpuIndexRange(out uint indexCount)
+    // periodicSample: false only because this is the draw that re-learns a known extent from the CPU.
+    private bool TryGetGpuIndexRange(out uint indexCount, out bool periodicSample)
     {
+        periodicSample = false;
         if (IndexBufferSize != 0)
         {
             indexCount = IndexBufferSize;
@@ -340,8 +348,10 @@ public sealed partial class GpuCommandInterpreter
         }
 
         indexCount = 0;
-        if ((++_indexExtentDraws & 1023) == 0 || !_indexExtents.TryGetValue(IndexBaseAddress, out var extentBytes))
+        var sample = (++_indexExtentDraws & 1023) == 0;
+        if (sample || !_indexExtents.TryGetValue(IndexBaseAddress, out var extentBytes))
         {
+            periodicSample = sample && _indexExtents.ContainsKey(IndexBaseAddress);
             return false;
         }
 

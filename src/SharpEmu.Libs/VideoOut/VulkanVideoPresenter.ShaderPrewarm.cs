@@ -423,7 +423,7 @@ internal static unsafe partial class VulkanVideoPresenter
             list.IsStampCurrent(ShaderPrewarmList.CacheStamp(stamp, cache));
 
         private static string ShaderPrewarmStampPart(Type type) =>
-            type.Assembly.ManifestModule.ModuleVersionId.ToString("N");
+            TranslationDiskCache.BuildOf(type);
 
         private string ShaderPrewarmStamp(IGuestGpuBackend compiler)
         {

@@ -47,11 +47,26 @@ internal static class TranslationDiskCache
             property.Name != nameof(ShaderCompileRequest.Program))
         .OrderBy(static property => property.Name, StringComparer.Ordinal)
         .ToArray();
+    // SHARPEMU_DIAG_TRANSLATION_BUILDS=<assembly>=<module version id>,... (diagnostic): a build whose changes leave every
+    // translation as it was keeps the translations (and the prewarm stamp) of the assembly builds it names instead of
+    // translating everything again. Naming one after a change that does reach a translation serves stale modules.
+    private static readonly Dictionary<string, string> BuildOverrides =
+        (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_TRANSLATION_BUILDS") ?? "")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(static entry => entry.Split('=', 2, StringSplitOptions.TrimEntries))
+        .Where(static pair => pair.Length == 2 && pair[1].Length == 32)
+        .ToDictionary(static pair => pair[0], static pair => pair[1].ToLowerInvariant(), StringComparer.OrdinalIgnoreCase);
+
+    // The build of the assembly that holds the type, as the cache keys it.
+    internal static string BuildOf(Type type) =>
+        BuildOverrides.TryGetValue(type.Assembly.GetName().Name ?? "", out var build)
+            ? build
+            : type.Assembly.ManifestModule.ModuleVersionId.ToString("N");
     private static readonly string[] Builds =
     [
-        typeof(ShaderCompileRequest).Module.ModuleVersionId.ToString("N"),
-        typeof(SharpEmu.ShaderCompiler.Vulkan.Gen5SpirvTranslator).Module.ModuleVersionId.ToString("N"),
-        typeof(TranslationDiskCache).Module.ModuleVersionId.ToString("N"),
+        BuildOf(typeof(ShaderCompileRequest)),
+        BuildOf(typeof(SharpEmu.ShaderCompiler.Vulkan.Gen5SpirvTranslator)),
+        BuildOf(typeof(TranslationDiskCache)),
     ];
     private static readonly (string Name, string Value)[] Variables = Environment.GetEnvironmentVariables()
         .Cast<DictionaryEntry>()
@@ -143,7 +158,9 @@ internal static class TranslationDiskCache
         "SHARPEMU_DIAG_LOOP_STEPS" or "SHARPEMU_DIAG_WAVE64_EMULATED_HASH" or "SHARPEMU_DIAG_STORE_DATA" or
         // Binding traces and frame captures never reach a translation either.
         "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
-        "SHARPEMU_RENDERDOC_CAPTURE_TIMEOUT_SECONDS" or "SHARPEMU_RENDERDOC_WAIT";
+        "SHARPEMU_RENDERDOC_CAPTURE_TIMEOUT_SECONDS" or "SHARPEMU_RENDERDOC_WAIT" or
+        // Stands in for the builds above.
+        "SHARPEMU_DIAG_TRANSLATION_BUILDS";
 
     internal static bool AddressSelectsTranslation(string name) =>
         Array.IndexOf(AddressSelectingVariables, name.ToUpperInvariant()) >= 0;

@@ -95,6 +95,16 @@ internal static class CommandThreadTally
 
     private static long _indirectSyncsTotal;
 
+    // Indirect draws whose arguments the command thread read itself, by why the GPU could not take them: the draw needs its
+    // vertex or instance offset in a register, the index buffer's extent is unknown, the periodic extent sample, or no GPU path;
+    // then the automatic draws the executor reads itself: a mesh draw the GPU path cannot take, merged tessellation, arguments
+    // unaligned or unmapped, the primitive type, no color or depth target, a clear program candidate.
+    private static readonly long[] _cpuDrawArguments = new long[10];
+    private static readonly string[] CpuDrawArgumentNames = ["registers", "unknown_extent", "periodic", "no_gpu_path",
+        "auto_mesh", "auto_tessellation", "auto_unmapped", "auto_primitive", "auto_no_targets", "auto_clear"];
+
+    public static void NoteCpuDrawArguments(int reason) => Interlocked.Increment(ref _cpuDrawArguments[reason]);
+
     private static readonly long[] _shadowSources = new long[3];
 
     public static void NoteShadowRead(int source)
@@ -117,5 +127,6 @@ internal static class CommandThreadTally
         FormattableString.Invariant($"round_trips={Interlocked.Exchange(ref _roundTrips, 0)} round_trip_ms={Ms(ref _roundTripTicks)} round_trip_queue_ms={Ms(ref _roundTripQueueTicks)} shadow_reads={Interlocked.Exchange(ref _shadowReads, 0)} ") +
         FormattableString.Invariant($"shadow_sources=dispatch:{Interlocked.Exchange(ref _shadowSources[0], 0)},fill:{Interlocked.Exchange(ref _shadowSources[1], 0)},copy:{Interlocked.Exchange(ref _shadowSources[2], 0)} ") +
         FormattableString.Invariant($"ib_syncs={Interlocked.Exchange(ref _indirectSyncs, 0)} ib_changed={Interlocked.Exchange(ref _indirectChanged, 0)} ") +
+        "cpu_draw_args=" + string.Join(",", CpuDrawArgumentNames.Select((name, index) => name + ":" + Interlocked.Exchange(ref _cpuDrawArguments[index], 0).ToString(System.Globalization.CultureInfo.InvariantCulture))) + " " +
         FormattableString.Invariant($"alloc_mb={Interlocked.Exchange(ref _allocated, 0) / 1048576.0:F0}");
 }

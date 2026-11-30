@@ -364,6 +364,7 @@ public sealed partial class RenderExecutor
         record.TargetsResolved = true;
         if (arguments.IndirectArgumentsAddress != 0 && state.ColorCount == 0 && !state.Depth.HasTarget)
         {
+            NoteCpuAutoArguments(8);
             Record(record);
             DrawIndexedWithCpuArguments(submitId, banks, in arguments);
             return;
@@ -519,19 +520,35 @@ public sealed partial class RenderExecutor
     {
         if (UsesMeshExecution(banks))
         {
-            return CanDrawMeshAutoIndirectOnGpu(banks, argumentsAddress);
+            var mesh = CanDrawMeshAutoIndirectOnGpu(banks, argumentsAddress);
+            if (!mesh) NoteCpuAutoArguments(4);
+            return mesh;
         }
 
-        if (Pipelines.ShaderPipelineCache.IsMergedTessellationMask(banks.Context.ShaderStages) ||
-            (argumentsAddress & 3) != 0 || argumentsAddress > ulong.MaxValue - AutoIndirectArgumentsSize ||
-            _host.ClampMappedSize(argumentsAddress, AutoIndirectArgumentsSize) != AutoIndirectArgumentsSize)
+        if (Pipelines.ShaderPipelineCache.IsMergedTessellationMask(banks.Context.ShaderStages))
         {
+            NoteCpuAutoArguments(5);
             return false;
         }
 
-        return (GuestPrimitiveType)banks.UserConfig.PrimitiveType is GuestPrimitiveType.PointList or GuestPrimitiveType.LineList or
+        if ((argumentsAddress & 3) != 0 || argumentsAddress > ulong.MaxValue - AutoIndirectArgumentsSize ||
+            _host.ClampMappedSize(argumentsAddress, AutoIndirectArgumentsSize) != AutoIndirectArgumentsSize)
+        {
+            NoteCpuAutoArguments(6);
+            return false;
+        }
+
+        var primitive = (GuestPrimitiveType)banks.UserConfig.PrimitiveType is GuestPrimitiveType.PointList or GuestPrimitiveType.LineList or
             GuestPrimitiveType.LineStrip or GuestPrimitiveType.TriangleList or GuestPrimitiveType.TriangleStrip or
             GuestPrimitiveType.TriangleFan or GuestPrimitiveType.Polygon or GuestPrimitiveType.RectangleList;
+        if (!primitive) NoteCpuAutoArguments(7);
+        return primitive;
+    }
+
+    // LOCAL DIAGNOSTIC: why an automatic indirect draw read its arguments on the command thread (CommandThreadTally).
+    private static void NoteCpuAutoArguments(int reason)
+    {
+        if (Diagnostics.CommandThreadTally.Enabled) Diagnostics.CommandThreadTally.NoteCpuDrawArguments(reason);
     }
 
     // A mesh program of a point or triangle list reads the arguments of an automatic indirect
@@ -649,6 +666,7 @@ public sealed partial class RenderExecutor
         record.TargetsResolved = true;
         if (arguments.IndirectArgumentsAddress != 0 && state.ColorCount == 0 && !state.Depth.HasTarget)
         {
+            NoteCpuAutoArguments(8);
             Record(record);
             DrawAutoWithCpuArguments(submitId, banks, in arguments);
             return;
@@ -669,6 +687,7 @@ public sealed partial class RenderExecutor
         {
             // A clear program stands in for the draw only when the draw has something to draw, and a metadata clear
             // quad is recognized from its count and positions.
+            NoteCpuAutoArguments(9);
             Record(record);
             DrawAutoWithCpuArguments(submitId, banks, in arguments);
             return;

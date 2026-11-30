@@ -58,7 +58,9 @@ public sealed class BackingImportWorker : IDisposable
             return null;
         }
 
-        return new BackingImportWorker(ImportPiece) { BackingSize = backingSize };
+        var worker = new BackingImportWorker(ImportPiece) { BackingSize = backingSize };
+        Volatile.Write(ref _latest, worker);
+        return worker;
 
         IBackingPiece? ImportPiece(int index, out string failure)
         {
@@ -131,6 +133,11 @@ public sealed class BackingImportWorker : IDisposable
         piece = null!;
         return false;
     }
+
+    private static BackingImportWorker? _latest;
+
+    // The latest worker's counters for the periodic PERF report; "none" before a device imports or without the extension.
+    public static string LatestSummary() => Volatile.Read(ref _latest)?.Summary() ?? "bda_import none";
 
     public string Summary() =>
         FormattableString.Invariant($"bda_import pieces={PiecesImported} bytes={BytesImported} failed={FailedImports} ms={ImportMilliseconds:F0}");

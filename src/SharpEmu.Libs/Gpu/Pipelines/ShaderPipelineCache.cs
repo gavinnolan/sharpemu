@@ -1633,6 +1633,8 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         return handle;
     }
 
+    private static readonly bool DiagGraphicsWait = Environment.GetEnvironmentVariable("SHARPEMU_DIAG_GRAPHICS_WAIT") == "1";
+
     public bool TryGetGraphicsPipeline(
         ReadOnlySpan<ColorTargetState> colors,
         in DepthAttachmentState depth,
@@ -1652,7 +1654,15 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         {
             if (compiling is not null)
             {
-                return false;
+                // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_GRAPHICS_WAIT=1 makes the draw wait for its pipeline instead of skipping it,
+                // so a visual comparison never misses a pass that was still compiling.
+                if (!DiagGraphicsWait)
+                {
+                    return false;
+                }
+
+                _host.WaitForGraphicsPipeline(compiling);
+                continue;
             }
 
             Thread.Sleep(1);

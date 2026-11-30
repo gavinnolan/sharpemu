@@ -262,6 +262,7 @@ public sealed class Ps5PackageSource : IApp0Source
         if (node.Data is { } data)
         {
             data.AsSpan((int)offset, count).CopyTo(destination);
+            NoteBinkHeader(node, offset, destination[..count]);
             return count;
         }
 
@@ -299,7 +300,27 @@ public sealed class Ps5PackageSource : IApp0Source
             position += length;
         }
 
+        NoteBinkHeader(node, offset, destination[..count]);
         return count;
+    }
+
+    // A read that starts on a Bink 2 header is a movie being opened. GTA VI keeps its movies inside movies.rpf and decodes
+    // them with its own Bink, so nothing else tells when (or whether) one starts; the wall clock lines it up with the screen.
+    private static void NoteBinkHeader(Node node, ulong offset, ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < 0x24 || bytes[0] != (byte)'K' || bytes[1] != (byte)'B' || bytes[2] != (byte)'2')
+        {
+            return;
+        }
+
+        var frames = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..]);
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x14..]);
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x18..]);
+        var rate = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x1C..]);
+        var scale = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x20..]);
+        var line = string.Create(CultureInfo.InvariantCulture,
+            $"[MEDIA][INFO] Bink movie read: {node.Name}+0x{offset:X} {width}x{height} frames={frames} fps={rate}/{scale} at {DateTime.Now:HH:mm:ss.f}");
+        Console.Error.WriteLine(line);
     }
 
     // Starts decoding the blocks after `index` (up to _readAhead of them, none past the logical

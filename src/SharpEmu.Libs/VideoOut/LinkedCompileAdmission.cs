@@ -57,11 +57,9 @@ internal sealed class LinkedCompileAdmission(Func<HostMemoryAvailability> readMe
                     (_lowRam ? memory.AvailablePhysicalBytes < low + low / 2 : memory.AvailablePhysicalBytes <= low);
             }
 
-            // With none running, a demand compile is admitted whatever the free commit: on a host whose free memory never
-            // reaches estimate plus margin the game's dispatches would otherwise wait for a compile that never starts.
-            // One at a time keeps such a compile from sharing the driver's memory with another large one.
-            var fits = _running == 0 && source != Source.BootPrewarm ||
-                (available < 0 ? _running == 0 : available - _reserved >= estimate + MarginBytes);
+            var fits = available < 0 || source == Source.WaitedDemand
+                ? _running == 0 || available >= 0 && available - _reserved >= estimate + MarginBytes
+                : available - _reserved >= estimate + MarginBytes;
             if (!fits || (large && _largeRunning))
             {
                 return Result.Wait;

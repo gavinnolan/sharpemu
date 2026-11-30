@@ -82,7 +82,7 @@ public sealed class LinkedCompileAdmissionTests
     {
         var admission = WithCommit(() => GiB);
         Assert.Equal(Result.Wait, admission.Admit(MiB, out _, out _, Source.BootPrewarm));
-        Assert.Equal(Result.Admitted, admission.Admit(MiB, out _, out _));
+        Assert.Equal(Result.Admitted, admission.Admit(MiB, out _, out _, Source.WaitedDemand));
     }
 
     // With the free commit unknown, one compile runs at a time.

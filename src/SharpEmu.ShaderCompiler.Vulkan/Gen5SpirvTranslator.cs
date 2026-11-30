@@ -11029,13 +11029,18 @@ public static partial class Gen5SpirvTranslator
         private uint IsWaveMaskActive(uint mask) =>
             IsCurrentLaneSet(mask);
 
-        private uint IsCurrentLaneSet(uint mask) =>
-            IsNotZero64(
-                _module.AddInstruction(
-                    SpirvOp.BitwiseAnd,
-                    _ulongType,
-                    mask,
-                    CurrentLaneBit()));
+        // The two 32-bit halves are tested apart: NVIDIA's compiler (RTX 2060, driver 0x94D3C000) evaluated the 64-bit
+        // (mask & laneBit) != 0 of a ballot-built mask as true on every pass of a loop, so a loop that leaves when no lane
+        // is left never left and ran into the loop budget (GTA VI's scatter 0x29A4F3336A76C03A: ~500 ms instead of ~2 ms).
+        private uint IsCurrentLaneSet(uint mask)
+        {
+            var bit = CurrentLaneBit();
+            var low = BitwiseAnd(Narrow(mask), Narrow(bit));
+            var high = BitwiseAnd(
+                Narrow(_module.AddInstruction(SpirvOp.ShiftRightLogical, _ulongType, mask, ULong(32))),
+                Narrow(_module.AddInstruction(SpirvOp.ShiftRightLogical, _ulongType, bit, ULong(32))));
+            return IsNotZero(BitwiseOr(low, high));
+        }
 
         // In wave32 a lane mask fills its register alone and the next one keeps its value.
         // That includes VCC and EXEC: compilers use VCC_HI (s107) as an ordinary SGPR.

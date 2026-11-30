@@ -13,20 +13,20 @@ namespace SharpEmu.ShaderCompiler.Tests;
 public sealed class Gen5NonTessellationSpirvStabilityTests
 {
     [Theory]
-    [InlineData("lds-readback", ShaderStage.Vertex, 64u, "5EBAF2623DFC2562")]
+    [InlineData("lds-readback", ShaderStage.Vertex, 64u, "E1D4933434F2DBB9")]
     [InlineData("lds-readback", ShaderStage.Vertex, 32u, "07442FCECCA2DDCE")]
-    [InlineData("lds-readback", ShaderStage.Pixel, 64u, "EDCA97979AFF99D0")]
+    [InlineData("lds-readback", ShaderStage.Pixel, 64u, "CD24205387B04D9D")]
     [InlineData("lds-readback", ShaderStage.Pixel, 32u, "FBA897766E85B5FA")]
-    [InlineData("lds-readback", ShaderStage.Compute, 64u, "CF076D8E6E250868")]
+    [InlineData("lds-readback", ShaderStage.Compute, 64u, "7B21ACEA22BF80B2")]
     [InlineData("lds-readback", ShaderStage.Compute, 32u, "2D0F02D45D20526C")]
-    [InlineData("lds-staging-export", ShaderStage.Vertex, 64u, "BE08A4A73684E389")]
+    [InlineData("lds-staging-export", ShaderStage.Vertex, 64u, "772E61955F40FB3F")]
     [InlineData("lds-staging-export", ShaderStage.Vertex, 32u, "EE5C38C25315D90F")]
-    [InlineData("lds-barrier", ShaderStage.Compute, 64u, "FFD7904E27D5566C")]
+    [InlineData("lds-barrier", ShaderStage.Compute, 64u, "15EDC149DC54991D")]
     [InlineData("lds-barrier", ShaderStage.Compute, 32u, "5315B95DBA904C3A")]
-    [InlineData("divergent", ShaderStage.Vertex, 64u, "55C431A591F8A4E5")]
+    [InlineData("divergent", ShaderStage.Vertex, 64u, "B43D0655CA723072")]
     [InlineData("divergent", ShaderStage.Pixel, 32u, "B168A563BB422052")]
-    [InlineData("divergent", ShaderStage.Compute, 64u, "A53C66AA68ABDAA5")]
-    [InlineData("image-load", ShaderStage.Pixel, 64u, "D093219EBDF3135D")]
+    [InlineData("divergent", ShaderStage.Compute, 64u, "A350A5FE4D81D4FE")]
+    [InlineData("image-load", ShaderStage.Pixel, 64u, "0C159C71B9E67559")]
     [InlineData("image-load", ShaderStage.Compute, 32u, "C4882A0E0C6FC215")]
     public void SpirvIsUnchanged(string name, ShaderStage stage, uint waveSize, string expected)
     {

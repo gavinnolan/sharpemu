@@ -2489,7 +2489,18 @@ internal sealed partial class ShaderProgramCache
             var request = BuildComputeRequest(plan, resources, layout, record.Info, record.SystemRegisters,
                 sharedInt64Atomics, execGuardElision, signedZeroInfNanPreserve, hostWave64Supported, hostComputeSubgroup32,
                 imageInt64Atomics, shaderDeviceClock, bufferInt64Atomics, robustBufferAccess2, nativeFloat16Conversions);
-            return compiler.TryCompileProgram(request, out compiled, out error) && compiled is not null;
+            // Through the translation cache under the key a compute dispatch of this record uses, as the pixel and vertex
+            // prewarms do: translating every record again each boot (GTA VI: ~1,900, up to 2 MB of SPIR-V each) allocated
+            // ~60 GB of managed memory per 30 s while the game loaded.
+            var options = new StageCompileOptions { ComputeInfo = record.Info };
+            if (!record.DeviceRecordCounts) options = options.WithoutDeviceRecordCounts();
+            var state = new List<uint>();
+            BuildStaticState(ShaderStage.Compute, options, state);
+            var key = new ProgramKey(ShaderStage.Compute, record.Hash, record.UserDataCount, record.CodeSize,
+                record.ContinuationAddressOffset, [.. state]);
+            return TranslationDiskCache.TryTranslate(compiler, request,
+                    TranslationDiskCache.Key(key, record.UserDataBase, specialization, layout.AllocationCursor, request),
+                    out compiled, out error) && compiled is not null;
         }
         catch (Exception exception)
         {

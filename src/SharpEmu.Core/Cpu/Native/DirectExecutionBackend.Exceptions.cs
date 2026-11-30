@@ -136,6 +136,7 @@ public sealed partial class DirectExecutionBackend
 				TryReadFaultingInstruction(rip, out var diagInstruction))
 			{
 				Console.Error.WriteLine($"[LOADER][WARN] DIAG skipped the faulting access at 0x{rip:X16} ({diagInstruction}) target=0x{exceptionRecord->ExceptionInformation[1]:X16}");
+				Console.Error.WriteLine($"[LOADER][WARN] DIAG skip context: {DescribeSkippedAssert(contextRecord, rsp)}");
 				WriteCtxU64(contextRecord, CTX_RIP, rip + (ulong)diagInstruction.Length);
 				return -1;
 			}
@@ -1318,6 +1319,41 @@ public sealed partial class DirectExecutionBackend
 		{
 			return false;
 		}
+	}
+
+	// LOCAL DIAGNOSTIC (gta6-pkg): who reached a skipped deliberate crash. The return addresses on the stack that point into
+	// the main executable's code, and any argument register that points at readable text (a fatal error's message).
+	private unsafe static string DescribeSkippedAssert(void* contextRecord, ulong rsp)
+	{
+		const ulong CodeLow = 0x800000000UL, CodeHigh = 0x80F000000UL;
+		var text = new System.Text.StringBuilder();
+		text.Append("callers=");
+		var found = 0;
+		for (var offset = 0UL; offset < 0x1000 && found < 12; offset += 8)
+		{
+			if (!TryReadDiagnosticHostQword(rsp + offset, out var value) || value < CodeLow || value >= CodeHigh)
+				continue;
+			text.Append(found == 0 ? "" : ",").Append($"0x{value:X}@+{offset:X}");
+			found++;
+		}
+
+		ReadOnlySpan<(string Name, int Offset)> registers =
+			[("rdi", CTX_RDI), ("rsi", CTX_RSI), ("rdx", CTX_RDX), ("rcx", CTX_RCX), ("r8", CTX_R8), ("r9", CTX_R9), ("rbx", CTX_RBX)];
+		var buffer = new byte[160];
+		foreach (var (name, registerOffset) in registers)
+		{
+			var value = ReadCtxU64(contextRecord, registerOffset);
+			text.Append($" {name}=0x{value:X}");
+			if (value < 0x10000 || !TryReadHostBytes(value, buffer))
+				continue;
+			var length = 0;
+			while (length < buffer.Length && buffer[length] is >= 0x20 and < 0x7F)
+				length++;
+			if (length >= 6 && (length == buffer.Length || buffer[length] == 0))
+				text.Append(" \"").Append(System.Text.Encoding.ASCII.GetString(buffer, 0, length)).Append('"');
+		}
+
+		return text.ToString();
 	}
 
 	private unsafe static bool TryReadDiagnosticHostQword(ulong address, out ulong value)

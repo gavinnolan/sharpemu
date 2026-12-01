@@ -399,8 +399,10 @@ public sealed class Ps5PackageSource : IApp0Source
             {
                 // The first reads of a movie say how its decoder reads it: which call (synchronous read, AMPR, AIO) and how
                 // much at a time.
+                // UI movies are read at boot, many at a time; only the story movies' reads carry the caller.
+                var caller = movie.Label.StartsWith("movies", StringComparison.Ordinal) ? "-" : ReadCaller();
                 Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                    $"[MEDIA][INFO] Bink movie read #{reads}: {movie.Label} at=+0x{offset - movie.Start:X} bytes={bytes.Length} via {ReadCaller()}"));
+                    $"[MEDIA][INFO] Bink movie read #{reads}: {movie.Label} at=+0x{offset - movie.Start:X} bytes={bytes.Length} via {caller}"));
             }
 
             if ((reads & (reads - 1)) == 0 || completes)

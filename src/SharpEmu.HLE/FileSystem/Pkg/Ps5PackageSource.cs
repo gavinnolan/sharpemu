@@ -341,6 +341,29 @@ public sealed class Ps5PackageSource : IApp0Source
     }
 
     private static readonly MovieReads?[] TrackedMovies = new MovieReads?[8];
+
+    // The emulator frames that led to a package read, nearest first, without the package source's own.
+    private static string ReadCaller()
+    {
+        var frames = new System.Diagnostics.StackTrace(2, false).GetFrames();
+        var names = new List<string>();
+        foreach (var frame in frames)
+        {
+            if (frame.GetMethod() is not { DeclaringType: { } type } method || type.Namespace?.StartsWith("SharpEmu", StringComparison.Ordinal) != true ||
+                type.Name.Contains("Ps5PackageSource", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            names.Add($"{type.Name}.{method.Name}");
+            if (names.Count == 5)
+            {
+                break;
+            }
+        }
+
+        return string.Join(" < ", names);
+    }
     private static int _trackedMovieCursor = -1;
 
     // Notes a movie's header, then counts the reads inside each open movie, logging at 1, 2, 4, 8... reads and when the
@@ -372,6 +395,14 @@ public sealed class Ps5PackageSource : IApp0Source
 
             var size = (long)(movie.End - movie.Start);
             var completes = reached >= size && furthest < size;
+            if (reads <= 16)
+            {
+                // The first reads of a movie say how its decoder reads it: which call (synchronous read, AMPR, AIO) and how
+                // much at a time.
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"[MEDIA][INFO] Bink movie read #{reads}: {movie.Label} at=+0x{offset - movie.Start:X} bytes={bytes.Length} via {ReadCaller()}"));
+            }
+
             if ((reads & (reads - 1)) == 0 || completes)
             {
                 Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,

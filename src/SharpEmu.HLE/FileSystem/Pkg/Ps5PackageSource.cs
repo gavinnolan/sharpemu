@@ -313,6 +313,7 @@ public sealed class Ps5PackageSource : IApp0Source
             return;
         }
 
+        GtaMovieCommandWatch.StartOnce();
         var frames = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[8..]);
         var width = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x14..]);
         var height = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[0x18..]);

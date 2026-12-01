@@ -1885,6 +1885,7 @@ public static partial class KernelMemoryCompatExports
             if (!TryGetAprFileSize(hostPath, out var fileSize))
             {
                 LogIoTrace("apr_resolve_with_prefix", guestPath, $"host='{hostPath}' index={i} count={count} result=not_found");
+                NoteMissingAprPath(guestPath, hostPath);
                 if (sizesAddress != 0 &&
                     !TryWriteUInt64Compat(ctx, sizesAddress + (i * sizeof(ulong)), 0))
                 {
@@ -1982,6 +1983,7 @@ public static partial class KernelMemoryCompatExports
                 fileSize = 0;
                 result = (int)OrbisGen2Result.ORBIS_GEN2_ERROR_NOT_FOUND;
                 LogIoTrace("apr_resolve_with_prefix_foreach", guestPath, $"host='{hostPath}' index={i} count={count} result=not_found");
+                NoteMissingAprPath(guestPath, hostPath);
             }
 
             if ((idsAddress != 0 &&
@@ -2056,6 +2058,7 @@ public static partial class KernelMemoryCompatExports
             if (!TryGetAprFileSize(hostPath, out _))
             {
                 LogIoTrace("apr_resolve_ids", guestPath, $"host='{hostPath}' index={i} count={count} result=not_found");
+                NoteMissingAprPath(guestPath, hostPath);
                 if (errorIndexAddress != 0 &&
                     !TryWriteUInt32Compat(ctx, errorIndexAddress, (uint)i))
                 {
@@ -7578,6 +7581,18 @@ public static partial class KernelMemoryCompatExports
     private static readonly bool _logIo =
         string.Equals(Environment.GetEnvironmentVariable("SHARPEMU_LOG_IO"), "1", StringComparison.Ordinal);
 
+    // A file the title asks the asynchronous reader for and does not find is one it will never stream (a movie, a cutscene, a
+    // scene's assets), so each missing path is logged once, without the IO trace.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> MissingAprPaths = new(StringComparer.Ordinal);
+
+    private static void NoteMissingAprPath(string guestPath, string hostPath)
+    {
+        if (MissingAprPaths.Count < 200 && MissingAprPaths.TryAdd(guestPath, 0))
+        {
+            Console.Error.WriteLine($"[LOADER][WARN] The asynchronous reader asked for a missing file: guest='{guestPath}' host='{hostPath}'.");
+        }
+    }
+
     private static void LogIoTrace(string operation, string path, string detail)
     {
         if (!_logIo)
@@ -7595,8 +7610,17 @@ public static partial class KernelMemoryCompatExports
         Console.Error.WriteLine($"[LOADER][TRACE] {operation} path='{path}' {detail}");
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> MissingStatPaths = new(StringComparer.Ordinal);
+
     private static void LogUniqueStatTrace(string guestPath, string hostPath, bool found)
     {
+        // A file the title looks for and does not find is often one it then does without (a movie, a scene), so each
+        // missing path is logged once, without the IO trace.
+        if (!found && MissingStatPaths.Count < 200 && MissingStatPaths.TryAdd(guestPath, 0))
+        {
+            Console.Error.WriteLine($"[LOADER][WARN] stat found no file: guest='{guestPath}' host='{hostPath}'.");
+        }
+
         if (!string.Equals(Environment.GetEnvironmentVariable("SHARPEMU_LOG_IO"), "1", StringComparison.Ordinal))
         {
             return;

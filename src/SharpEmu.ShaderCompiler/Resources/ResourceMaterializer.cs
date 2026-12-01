@@ -2562,8 +2562,12 @@ public static partial class ResourceMaterializer
     // data. So the candidates after the root are put in order of their specialization (and the mapping renumbered), and
     // the same set of candidates makes the same module in every session instead of a new driver compile. The root keeps
     // its place: direct accesses read it.
+    // This runs for every materialized draw with an indirect image table, so it orders the candidates without a string or
+    // a delegate per candidate: each class is formatted into one reused buffer and compared ordinally, as the strings were,
+    // and equal classes keep their index order, as OrderBy's stable sort kept them.
     private static void CanonicalizeIndirectCandidates(MaterializedSnapshot snapshot, List<ImageSpecialization> images)
     {
+        List<int>? slots = null;
         for (var rootIndex = 0; rootIndex < images.Count; rootIndex++)
         {
             var root = images[rootIndex];
@@ -2573,7 +2577,9 @@ public static partial class ResourceMaterializer
             }
 
             // Candidate 0 is the root; the others follow in index order (Gen5SpirvTranslator reads IndirectResources so).
-            var slots = new List<int> { rootIndex };
+            slots ??= [];
+            slots.Clear();
+            slots.Add(rootIndex);
             for (var index = 0; index < images.Count; index++)
             {
                 if (index != rootIndex && images[index].IndirectRoot == rootIndex)
@@ -2587,9 +2593,8 @@ public static partial class ResourceMaterializer
                 continue;
             }
 
-            var order = Enumerable.Range(1, slots.Count - 1)
-                .OrderBy(candidate => CandidateClass(images[slots[candidate]]), StringComparer.Ordinal)
-                .ToArray();
+            var classes = _candidateClassOrder ??= new CandidateClassOrder();
+            var order = classes.Sort(images, slots);
             var renumber = new uint[slots.Count];
             var moved = false;
             for (var position = 0; position < order.Length; position++)
@@ -2603,8 +2608,14 @@ public static partial class ResourceMaterializer
                 continue;
             }
 
-            var descriptors = slots.Select(slot => snapshot.Images[slot]).ToArray();
-            var specializations = slots.Select(slot => images[slot]).ToArray();
+            var descriptors = new uint[slots.Count][];
+            var specializations = new ImageSpecialization[slots.Count];
+            for (var index = 0; index < slots.Count; index++)
+            {
+                descriptors[index] = snapshot.Images[slots[index]];
+                specializations[index] = images[slots[index]];
+            }
+
             for (var position = 0; position < order.Length; position++)
             {
                 var slot = slots[position + 1];
@@ -2669,9 +2680,65 @@ public static partial class ResourceMaterializer
         return canonical ?? specialization;
     }
 
-    private static string CandidateClass(ImageSpecialization image) =>
-        $"{(int)image.NumericClass},{(int)image.Dimension},{image.MipCount},{image.ConversionFormat},{image.ShaderSwizzle}," +
-        $"{image.Cube},{image.EmulatedCompareFunction},{image.MipStatistics}";
+    private static string CandidateClass(ImageSpecialization image)
+    {
+        Span<char> text = stackalloc char[CandidateClassOrder.MaxClassLength];
+        return new string(text[..WriteCandidateClass(image, text)]);
+    }
+
+    // The text both orderings compare; changing it reorders candidates and so renames every indirect-table module.
+    private static int WriteCandidateClass(ImageSpecialization image, Span<char> destination) =>
+        destination.TryWrite(
+            $"{(int)image.NumericClass},{(int)image.Dimension},{image.MipCount},{image.ConversionFormat},{image.ShaderSwizzle}," +
+            $"{image.Cube},{image.EmulatedCompareFunction},{image.MipStatistics}",
+            out var written)
+            ? written
+            : throw new InvalidOperationException("An image candidate class is longer than its buffer.");
+
+    [ThreadStatic]
+    private static CandidateClassOrder? _candidateClassOrder;
+
+    // Orders a table's candidates by class, reusing its buffers across draws.
+    private sealed class CandidateClassOrder : IComparer<int>
+    {
+        // Six integers, two booleans and seven commas.
+        internal const int MaxClassLength = 128;
+        private char[] _text = new char[64 * MaxClassLength];
+        private int[] _length = new int[64];
+        private int[] _order = new int[64];
+
+        // The candidates after the root, 1 to slots.Count - 1, in canonical order.
+        public ReadOnlySpan<int> Sort(List<ImageSpecialization> images, List<int> slots)
+        {
+            var count = slots.Count - 1;
+            if (_length.Length < count)
+            {
+                var size = Math.Max(count, _length.Length * 2);
+                _text = new char[size * MaxClassLength];
+                _length = new int[size];
+                _order = new int[size];
+            }
+
+            for (var candidate = 1; candidate <= count; candidate++)
+            {
+                _length[candidate - 1] = WriteCandidateClass(images[slots[candidate]],
+                    _text.AsSpan((candidate - 1) * MaxClassLength, MaxClassLength));
+                _order[candidate - 1] = candidate;
+            }
+
+            Array.Sort(_order, 0, count, this);
+            return _order.AsSpan(0, count);
+        }
+
+        public int Compare(int x, int y)
+        {
+            var order = Text(x).SequenceCompareTo(Text(y));
+            return order != 0 ? order : x.CompareTo(y);
+        }
+
+        private ReadOnlySpan<char> Text(int candidate) =>
+            _text.AsSpan((candidate - 1) * MaxClassLength, _length[candidate - 1]);
+    }
 
     // A recorded specialization (a prewarm record written while equal image descriptors still shared a binding) without
     // its image groups when the plan gives each image its own binding (ShaderResourcePlan.UngroupedImageBindings), as

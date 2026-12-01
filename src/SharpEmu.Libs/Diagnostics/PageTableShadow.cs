@@ -15,6 +15,16 @@ internal static class PageTableShadow
     private static readonly Dictionary<ulong, ulong> Entries = new();
     private static readonly object Gate = new();
     private static long _staleReports;
+    // Entries the cache replaced or cleared, the last 1M: a fault through an entry the table no longer has names the guest page
+    // it belonged to and how long ago it went (a GPU reading a stale copy of the table, or a garbage entry nobody wrote).
+    private const int RetiredRing = 1 << 20;
+    private static readonly (ulong Page, ulong Entry, long Tick)[] Retired = new (ulong, ulong, long)[RetiredRing];
+    private static long _retiredCount;
+
+    private static void Retire(ulong page, ulong entry)
+    {
+        Retired[_retiredCount++ & (RetiredRing - 1)] = (page, entry, Environment.TickCount64);
+    }
 
     public static void Write(ulong firstPage, ReadOnlySpan<ulong> entries)
     {
@@ -23,8 +33,10 @@ internal static class PageTableShadow
         {
             for (var index = 0; index < entries.Length; index++)
             {
-                if (entries[index] == 0) Entries.Remove(firstPage + (ulong)index);
-                else Entries[firstPage + (ulong)index] = entries[index];
+                var page = firstPage + (ulong)index;
+                if (Entries.TryGetValue(page, out var old) && old != entries[index]) Retire(page, old);
+                if (entries[index] == 0) Entries.Remove(page);
+                else Entries[page] = entries[index];
             }
         }
     }
@@ -34,7 +46,10 @@ internal static class PageTableShadow
         if (!Enabled) return;
         lock (Gate)
         {
-            for (var page = firstPage; page < firstPage + pageCount; page++) Entries.Remove(page);
+            for (var page = firstPage; page < firstPage + pageCount; page++)
+            {
+                if (Entries.Remove(page, out var old)) Retire(page, old);
+            }
         }
     }
 
@@ -87,8 +102,24 @@ internal static class PageTableShadow
             }
         }
 
-        return found.Count != 0
+        var retired = new List<string>();
+        lock (Gate)
+        {
+            var now = Environment.TickCount64;
+            for (var back = 1L; back <= Math.Min(_retiredCount, RetiredRing) && retired.Count < 6; back++)
+            {
+                var (page, entry, tick) = Retired[(_retiredCount - back) & (RetiredRing - 1)];
+                if (address >= entry && address - entry < pageSize)
+                    retired.Add(FormattableString.Invariant(
+                        $"guest=0x{page << PageBits:X}+0x{address - entry:X} entry=0x{entry:X} retired {back} changes / {(now - tick) / 1000.0:F1} s ago"));
+            }
+        }
+
+        var history = retired.Count != 0
+            ? "; retired: " + string.Join(" | ", retired)
+            : FormattableString.Invariant($"; no retired entry of the last {Math.Min(_retiredCount, RetiredRing)} held it");
+        return (found.Count != 0
             ? "page_table: " + string.Join(" | ", found)
-            : FormattableString.Invariant($"page_table: no entry; nearest guest=0x{nearest.Page << PageBits:X} entry=0x{nearest.Entry:X} distance=0x{nearest.Distance:X} entries={Entries.Count}");
+            : FormattableString.Invariant($"page_table: no entry; nearest guest=0x{nearest.Page << PageBits:X} entry=0x{nearest.Entry:X} distance=0x{nearest.Distance:X} entries={Entries.Count}")) + history;
     }
 }

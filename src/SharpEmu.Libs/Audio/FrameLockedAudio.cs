@@ -37,6 +37,18 @@ internal static class FrameLockedAudio
             ? DuringMovieSeconds
             : PerFlipSeconds;
 
+    // How far audio may run past the flips' allowance. GTA VI queues audio ahead of what plays and its cutscene waits for the
+    // played position each frame, so one 33 ms movie step of slack stalls the game for good (gt196, gt198); 300 ms covers
+    // its queue. SHARPEMU_DIAG_AUDIO_SLACK_MS overrides.
+    private static readonly double SlackSeconds =
+        double.TryParse(Environment.GetEnvironmentVariable("SHARPEMU_DIAG_AUDIO_SLACK_MS"),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slackMs) && slackMs >= 0
+            ? slackMs / 1000.0
+            : 0.3;
+
+    private static long _lastFlipTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+    private static long _stallReleases;
+
     private static readonly object Gate = new();
     private static double _allowed;
     private static long _flips;
@@ -53,6 +65,7 @@ internal static class FrameLockedAudio
         lock (Gate)
         {
             _allowed += CurrentPerFlip;
+            _lastFlipTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             if (++_flips == 1)
             {
                 Console.Error.WriteLine(
@@ -71,10 +84,20 @@ internal static class FrameLockedAudio
         lock (Gate)
         {
             var step = CurrentPerFlip;
-            played = Math.Max(played, _allowed - 2 * step);
-            while (played + duration > _allowed + step)
+            played = Math.Max(played, _allowed - 2 * Math.Max(step, SlackSeconds));
+            while (played + duration > _allowed + Math.Max(step, SlackSeconds))
             {
                 Monitor.Wait(Gate, 250);
+                // No flip for 15 s: whatever the frame waits for, let audio go one normal step further so it cannot be audio.
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(_lastFlipTicks).TotalSeconds >= 15)
+                {
+                    _allowed += PerFlipSeconds;
+                    _lastFlipTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if (Interlocked.Increment(ref _stallReleases) <= 20)
+                    {
+                        Console.Error.WriteLine($"[LOADER][WARN] Frame-locked audio: no flip for 15 s, released {PerFlipSeconds * 1000:F0} ms.");
+                    }
+                }
             }
 
             return played + duration;

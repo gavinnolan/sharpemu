@@ -20,6 +20,10 @@ internal static unsafe class GtaMovieCommandWatch
 
     private static int _started;
 
+    // How many story movies (the credit cards) are playing (state 11) right now: FrameLockedAudio slows the cutscene clock
+    // to one movie frame per rendered frame while one is, since the game decodes one Bink frame per frame it renders.
+    public static volatile int StoryMoviesPlaying;
+
     public static void StartOnce()
     {
         if (Environment.GetEnvironmentVariable("SHARPEMU_LOG_GTA_MOVIES") != "1" ||
@@ -86,9 +90,20 @@ internal static unsafe class GtaMovieCommandWatch
                 }
             }
 
+            var playing = 0;
             foreach (var movie in movies)
             {
                 Observe(movie);
+                if (movie.State == 11 && movie.Path.StartsWith("story", StringComparison.Ordinal))
+                {
+                    playing++;
+                }
+            }
+
+            if (playing != StoryMoviesPlaying)
+            {
+                StoryMoviesPlaying = playing;
+                Log($"story movies playing: {playing}");
             }
         }
     }

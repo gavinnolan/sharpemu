@@ -16,6 +16,19 @@ internal static class FrameLockedAudio
             ? ms / 1000.0
             : 0;
 
+    // SHARPEMU_DIAG_AUDIO_PER_FLIP_MS_DURING_MOVIE=<ms>: the allowance per flip while a credit card plays
+    // (GtaMovieCommandWatch.StoryMoviesPlaying, needs SHARPEMU_LOG_GTA_MOVIES=1). The game decodes one Bink frame per
+    // rendered frame, so at 33 ms the card plays every frame of its animation in step with the cutscene instead of
+    // showing its first few frames before its slot ends.
+    private static readonly double DuringMovieSeconds =
+        double.TryParse(Environment.GetEnvironmentVariable("SHARPEMU_DIAG_AUDIO_PER_FLIP_MS_DURING_MOVIE"),
+            System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var movieMs) && movieMs > 0
+            ? movieMs / 1000.0
+            : 0;
+
+    private static double CurrentPerFlip =>
+        DuringMovieSeconds > 0 && HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 ? DuringMovieSeconds : PerFlipSeconds;
+
     private static readonly object Gate = new();
     private static double _allowed;
     private static long _flips;
@@ -31,7 +44,7 @@ internal static class FrameLockedAudio
 
         lock (Gate)
         {
-            _allowed += PerFlipSeconds;
+            _allowed += CurrentPerFlip;
             if (++_flips == 1)
             {
                 Console.Error.WriteLine(
@@ -49,8 +62,9 @@ internal static class FrameLockedAudio
     {
         lock (Gate)
         {
-            played = Math.Max(played, _allowed - 2 * PerFlipSeconds);
-            while (played + duration > _allowed + PerFlipSeconds)
+            var step = CurrentPerFlip;
+            played = Math.Max(played, _allowed - 2 * step);
+            while (played + duration > _allowed + step)
             {
                 Monitor.Wait(Gate, 250);
             }

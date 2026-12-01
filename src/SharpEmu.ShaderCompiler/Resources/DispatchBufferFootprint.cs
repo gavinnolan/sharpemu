@@ -48,6 +48,8 @@ public static partial class DispatchBufferFootprint
             {
                 if (visited.Add(state)) pending.Push(state.Copy());
             }
+            // One delegate for the group: converting the local function at each vector step allocated one per step.
+            Action<State> queue = Queue;
             Queue(initial);
             while (pending.TryPop(out var state))
             {
@@ -111,7 +113,7 @@ public static partial class DispatchBufferFootprint
                     }
                     else if (instruction.Encoding is Gen5ShaderEncoding.Vop1 or Gen5ShaderEncoding.Vop2 or Gen5ShaderEncoding.Vop3 or Gen5ShaderEncoding.Vopc)
                     {
-                        if (!Vector(state, instruction, next, Queue)) return false;
+                        if (!Vector(state, instruction, next, queue)) return false;
                     }
                     else return false;
                     state.Pc = next;

@@ -868,17 +868,24 @@ internal static unsafe partial class VulkanVideoPresenter
             return texture;
         }
 
-        // Binding descriptions are large (an image request carries its whole mip layout) and one is made
-        // per shader image per draw, so they are reused once the submission that read them has retired.
-        // Only the render thread rents and returns them.
-        // Sized for the bindings of every draw still in flight (a few frames of a thousand draws each);
-        // a smaller cap drops returns during busy scenes and the pool allocates again.
-        private const int MaxPooledTextureResources = 32768;
+        // Binding descriptions are large (an image request carries its whole mip layout, about 0.8 KB) and one is made
+        // per shader image per draw or dispatch, so they are reused once the submission that read them has retired.
+        // Render workers rent them as well as the render thread, while retirement returns every one on the render
+        // thread, so the pool is the presenter's: each host refills its own stack from it a batch at a time. A pool
+        // per host left the workers' stacks empty for good, and every binding a worker recorded was a new object that
+        // lived until its submission retired, seconds at a low frame rate, and died in the oldest generation.
+        private const int TextureResourceBatch = 256;
         private Stack<TextureResource>? _texturePool;
 
         private TextureResource RentTextureResource()
         {
-            if (_texturePool is not null && _texturePool.TryPop(out var texture))
+            _texturePool ??= new Stack<TextureResource>();
+            if (_texturePool.Count == 0)
+            {
+                _presenter.TextureResources.Take(_texturePool, TextureResourceBatch);
+            }
+
+            if (_texturePool.TryPop(out var texture))
             {
                 texture.InPool = false;
                 return texture;
@@ -899,17 +906,51 @@ internal static unsafe partial class VulkanVideoPresenter
                 return;
             }
 
-            _texturePool ??= new Stack<TextureResource>();
-            if (texture.InPool || _texturePool.Count >= MaxPooledTextureResources)
-            {
-                return;
-            }
+            _presenter.TextureResources.Return(texture);
+        }
+    }
 
-            texture.Reset();
-            texture.InPool = true;
-            _texturePool.Push(texture);
+    private sealed class TextureResourcePool
+    {
+        // Sized for the bindings still in flight: a GTA VI frame binds about 30,000 images across its draws and
+        // dispatches, and two or three frames are in flight. A smaller cap drops returns and the hosts allocate again.
+        private const int Capacity = 131072;
+        private readonly Stack<TextureResource> _free = new();
+
+        public void Take(Stack<TextureResource> into, int count)
+        {
+            lock (_free)
+            {
+                for (var taken = 0; taken < count && _free.TryPop(out var texture); taken++)
+                {
+                    into.Push(texture);
+                }
+            }
         }
 
+        public void Return(TextureResource texture)
+        {
+            lock (_free)
+            {
+                if (texture.InPool || _free.Count >= Capacity)
+                {
+                    return;
+                }
+
+                texture.Reset();
+                texture.InPool = true;
+                _free.Push(texture);
+            }
+        }
+    }
+
+    private sealed partial class Presenter
+    {
+        internal readonly TextureResourcePool TextureResources = new();
+    }
+
+    private sealed partial class RecordingHost
+    {
         // A float view overrides integer views (bit 1 integer, bit 2 float); bit 4 marks a paired view whose format cannot be
         // min/max filtered. Unpaired and movie-only samplers stay unclassified.
         internal const byte UnfilterableMinmaxView = 4;

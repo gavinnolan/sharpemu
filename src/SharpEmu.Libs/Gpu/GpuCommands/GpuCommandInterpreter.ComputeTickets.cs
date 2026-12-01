@@ -207,7 +207,7 @@ public sealed partial class GpuCommandInterpreter
         }
 
         var target = Math.Min(available, Math.Max(needed, read + TicketScanChunkDwords));
-        if (!TryReadCommand(start + (ulong)read * sizeof(uint), MemoryMarshal.AsBytes(words.AsSpan(read, target - read))))
+        if (!TryReadPacket(start + (ulong)read * sizeof(uint), MemoryMarshal.AsBytes(words.AsSpan(read, target - read))))
         {
             return false;
         }

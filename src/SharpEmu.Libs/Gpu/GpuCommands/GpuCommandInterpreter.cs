@@ -316,6 +316,12 @@ public sealed partial class GpuCommandInterpreter
     private void ReadBehindEarlierWork(ulong address, uint dwordCount)
     {
         Span<byte> first = stackalloc byte[sizeof(uint)];
+        if (TrustingCommandBuffers)
+        {
+            VerifyTrustedCommandBuffer(address, dwordCount);
+            return;
+        }
+
         if (!Diagnostics.CommandThreadTally.Enabled)
         {
             _ = _host.TryReadGuestOperand(address, first);
@@ -343,6 +349,53 @@ public sealed partial class GpuCommandInterpreter
                 Console.Error.WriteLine(FormattableString.Invariant(
                     $"[PERF][IB_SYNC] n={count} address=0x{address:X} dwords={dwordCount} changed={changed} writer={_host.DescribeGpuWriter(address)}"));
         }
+    }
+
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_TRUST_COMMAND_BUFFERS=1): packets of called and chained buffers are read from guest memory
+    // as the CPU wrote them, without waiting for earlier GPU work that may have written their pages. In GTA VI every such wait
+    // came back unchanged (26 000+ in a run, 276 s per 27 minutes): its command buffers share a 174 MB pool that shaders bind
+    // writable, which marks them GPU-dirty. One buffer in TrustSampleInterval still waits and compares; the first that the GPU
+    // did change ends the trust for the rest of the session.
+    private static readonly bool TrustCommandBuffers =
+        Environment.GetEnvironmentVariable("SHARPEMU_DIAG_TRUST_COMMAND_BUFFERS") == "1";
+    private const int TrustSampleInterval = 32;
+    private static int _commandTrustRevoked;
+    private static long _trustedCommandBuffers;
+
+    private static bool TrustingCommandBuffers => TrustCommandBuffers && Volatile.Read(ref _commandTrustRevoked) == 0;
+
+    private void VerifyTrustedCommandBuffer(ulong address, uint dwordCount)
+    {
+        var count = Interlocked.Increment(ref _trustedCommandBuffers);
+        if (count % TrustSampleInterval != 1)
+        {
+            return;
+        }
+
+        var length = (int)Math.Min(dwordCount * (ulong)sizeof(uint), 0x1000 - (address & 0xFFF));
+        Span<byte> before = stackalloc byte[length];
+        Span<byte> after = stackalloc byte[length];
+        Span<byte> first = stackalloc byte[sizeof(uint)];
+        var raw = _host.Memory.TryRead(address, before);
+        _ = _host.TryReadGuestOperand(address, first);
+        if (raw && _host.Memory.TryRead(address, after) && !before.SequenceEqual(after) &&
+            Interlocked.Exchange(ref _commandTrustRevoked, 1) == 0)
+        {
+            Console.Error.WriteLine(FormattableString.Invariant(
+                $"[GPU][WARN] A command buffer the GPU wrote was read as the CPU wrote it: address=0x{address:X} dwords={dwordCount} sampled={count}; command buffers wait for earlier GPU work again."));
+        }
+    }
+
+    // Packets (headers, payloads, the words a scan reads) of a buffer other than the submitted one.
+    private bool TryReadPacket(ulong address, Span<byte> destination)
+    {
+        if (TrustingCommandBuffers && (_submittedCommands.IsEmpty || address < _submittedCommandAddress ||
+            address - _submittedCommandAddress >= (ulong)_submittedCommands.Length))
+        {
+            return _host.Memory.TryRead(address, destination);
+        }
+
+        return TryReadCommand(address, destination);
     }
 
     public void Suspend() => RequireExecution().Suspended = true;
@@ -713,7 +766,7 @@ public sealed partial class GpuCommandInterpreter
         window.Generation = -1;
         var words = window.Words.AsSpan(0, (int)dwords);
         RenderPhaseProfile.RecordCommandRead(RenderPhaseProfile.CommandReadKind.Header, words.Length * sizeof(uint));
-        if (!TryReadCommand(packetAddress, MemoryMarshal.AsBytes(words)))
+        if (!TryReadPacket(packetAddress, MemoryMarshal.AsBytes(words)))
         {
             return null;
         }
@@ -760,7 +813,7 @@ public sealed partial class GpuCommandInterpreter
         {
             RenderPhaseProfile.RecordCommandRead(RenderPhaseProfile.CommandReadKind.Payload, scratch.Length * sizeof(uint));
         }
-        if (payloadDwords != 0 && !TryReadCommand(packetAddress + sizeof(uint), MemoryMarshal.AsBytes(scratch)))
+        if (payloadDwords != 0 && !TryReadPacket(packetAddress + sizeof(uint), MemoryMarshal.AsBytes(scratch)))
         {
             throw _host.Fatal($"The command stream cannot read a packet: address=0x{packetAddress:X16} dwords={payloadDwords + 1}.");
         }
@@ -802,10 +855,11 @@ public sealed partial class GpuCommandInterpreter
         RenderPhaseProfile.RecordCommandRead(readKind, sizeof(uint));
         Span<byte> bytes = stackalloc byte[sizeof(uint)];
         // The packets themselves are command data; anything else is an operand earlier work may write.
-        var read = readKind is RenderPhaseProfile.CommandReadKind.Header or RenderPhaseProfile.CommandReadKind.Payload or
-            RenderPhaseProfile.CommandReadKind.RegisterTable
-            ? TryReadCommand(address, bytes)
-            : _host.TryReadGuestOperand(address, bytes);
+        var read = readKind is RenderPhaseProfile.CommandReadKind.Header or RenderPhaseProfile.CommandReadKind.Payload
+            ? TryReadPacket(address, bytes)
+            : readKind is RenderPhaseProfile.CommandReadKind.RegisterTable
+                ? TryReadCommand(address, bytes)
+                : _host.TryReadGuestOperand(address, bytes);
         if (!read)
         {
             throw _host.Fatal($"The command stream cannot read guest memory: address=0x{address:X16} size=4.");

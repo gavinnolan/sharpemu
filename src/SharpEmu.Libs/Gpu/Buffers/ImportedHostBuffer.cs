@@ -39,6 +39,7 @@ public sealed unsafe class ImportedHostBuffer : IBackingPiece
         Size = size;
         DeviceAddress = deviceAddress;
         MemoryType = memoryType;
+        Vulkan.DeviceFaultReport.Track(deviceAddress, size, "ImportedHost", 0);
     }
 
     public VkBuffer Handle => _handle;
@@ -220,6 +221,7 @@ public sealed unsafe class ImportedHostBuffer : IBackingPiece
             return;
         }
 
+        Vulkan.DeviceFaultReport.Untrack(DeviceAddress);
         _device.Vk.DestroyBuffer(_device.Device, _handle, null);
         _device.FreeMemory(_memory);
         _handle = default;

@@ -50,6 +50,11 @@ internal static unsafe partial class VulkanVideoPresenter
                     (nint)persistentMapping,
                     _deviceInfo.Residency?.Find(allocatedMemory));
                 _hostBufferPool.Register(allocation);
+                // LOCAL DIAGNOSTIC: a device fault inside or next to a host buffer a shader reads by address names it.
+                if (Gpu.Vulkan.DeviceFaultReport.Requested && (usage & BufferUsageFlags.ShaderDeviceAddressBit) != 0)
+                {
+                    Gpu.Vulkan.DeviceFaultReport.Track(HostBufferAddress(buffer), capacity, "HostBuffer", 0);
+                }
             }
 
             memory = allocation.Memory;
@@ -86,8 +91,19 @@ internal static unsafe partial class VulkanVideoPresenter
             }
         }
 
+        private ulong HostBufferAddress(VkBuffer buffer)
+        {
+            var info = new BufferDeviceAddressInfo { SType = StructureType.BufferDeviceAddressInfo, Buffer = buffer };
+            return _vk.GetBufferDeviceAddress(_device, &info);
+        }
+
         private void DestroyHostBufferAllocation(VulkanHostBufferAllocation allocation)
         {
+            if (Gpu.Vulkan.DeviceFaultReport.Requested && (allocation.Key.Usage & BufferUsageFlags.ShaderDeviceAddressBit) != 0)
+            {
+                Gpu.Vulkan.DeviceFaultReport.Untrack(HostBufferAddress(allocation.Buffer));
+            }
+
             _vk.UnmapMemory(_device, allocation.Memory);
             _deviceInfo.InvalidateDescriptorResources();
             _vk.DestroyBuffer(_device, allocation.Buffer, null);

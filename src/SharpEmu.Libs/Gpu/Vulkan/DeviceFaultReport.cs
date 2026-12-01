@@ -71,7 +71,7 @@ internal static unsafe class DeviceFaultReport
         }
 
         Released.Enqueue((deviceAddress, buffer.Size, buffer.Usage, buffer.CpuAddress, buffer.Created, released));
-        while (Released.Count > 65536 && Released.TryDequeue(out _))
+        while (Released.Count > ReleasedHistory && Released.TryDequeue(out _))
         {
         }
     }
@@ -203,7 +203,7 @@ internal static unsafe class DeviceFaultReport
             if (address >= entry.Address && address - entry.Address < entry.Size)
             {
                 report.AppendLine(
-                    $"[GPU][FAULT]   released buffer 0x{entry.Address:X16} size=0x{entry.Size:X} usage={entry.Usage} cpu=0x{entry.CpuAddress:X16} seq={entry.Created}..{entry.Released}");
+                    $"[GPU][FAULT]   released buffer 0x{entry.Address:X16} size=0x{entry.Size:X} usage={entry.Usage} cpu=0x{entry.CpuAddress:X16} seq={entry.Created}..{entry.Released} ({Volatile.Read(ref _sequence) - entry.Released} events ago)");
                 if (ReleaseSites.TryGetValue(entry.Released, out var site))
                 {
                     report.AppendLine($"[GPU][FAULT]     released by {site} (now seq={Volatile.Read(ref _sequence)})");
@@ -217,7 +217,10 @@ internal static unsafe class DeviceFaultReport
     // The device addresses table blocks handed to shaders (VulkanVideoPresenter.WriteTableBlock), the last 64k: a fault inside a
     // freed buffer names the program and table slot that bound it, when (tick and buffer sequence), and from which thread.
     // Slot -1 is the table block itself. Torn entries are possible (diagnostics only).
-    private const int BoundAddressRing = 1 << 16;
+    private const int BoundAddressRing = 1 << 20;
+    // Buffers released, the last 1M (about an hour of GTA VI's churn instead of minutes): a fault through a binding that a
+    // memoized stage kept after its buffer went still finds the buffer.
+    private const int ReleasedHistory = 1 << 20;
     private static readonly (ulong Address, ulong Size, ulong Hash, int Slot, ulong Guest, ulong Tick, long Sequence, bool Worker)[]
         BoundAddresses = new (ulong, ulong, ulong, int, ulong, ulong, long, bool)[BoundAddressRing];
     private static long _boundAddressCount;

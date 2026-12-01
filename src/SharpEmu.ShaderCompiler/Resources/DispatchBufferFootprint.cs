@@ -87,7 +87,7 @@ public static partial class DispatchBufferFootprint
                     else if (opcode is "SNop" or "SInstPrefetch" or "SWaitcnt" or "SBarrier") { }
                     else if (instruction.Control is Gen5ScalarMemoryControl)
                     {
-                        foreach (var destination in instruction.Destinations) state.Write(destination, Word.Unknown, vectorMasked: false);
+                        for (var d = 0; d < instruction.Destinations.Count; d++) state.Write(instruction.Destinations[d], Word.Unknown, vectorMasked: false);
                     }
                     else if (instruction.Control is Gen5BufferMemoryControl buffer)
                     {
@@ -101,11 +101,11 @@ public static partial class DispatchBufferFootprint
                             }
                             spans[instruction.Pc] = span;
                         }
-                        foreach (var destination in instruction.Destinations) state.Write(destination, Word.Unknown);
+                        for (var d = 0; d < instruction.Destinations.Count; d++) state.Write(instruction.Destinations[d], Word.Unknown);
                     }
                     else if (instruction.Control is Gen5DataShareControl { Gds: false })
                     {
-                        foreach (var destination in instruction.Destinations) state.Write(destination, Word.Unknown);
+                        for (var d = 0; d < instruction.Destinations.Count; d++) state.Write(instruction.Destinations[d], Word.Unknown);
                     }
                     else if (instruction.Encoding is Gen5ShaderEncoding.Sop1 or Gen5ShaderEncoding.Sop2 or Gen5ShaderEncoding.Sopc)
                     {

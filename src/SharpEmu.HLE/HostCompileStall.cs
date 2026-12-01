@@ -34,6 +34,7 @@ internal sealed class HostCompileStall(TimeSpan longSleep, TimeSpan grace, bool 
         TimeSpan.FromSeconds(5));
 
     private readonly object _gate = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> HeldThreads = new(StringComparer.Ordinal);
     // Waits in progress.
     private int _active;
     // Sleeps waiting in HoldLongSleep.
@@ -117,6 +118,14 @@ internal sealed class HostCompileStall(TimeSpan longSleep, TimeSpan grace, bool 
                     if (!holding)
                     {
                         holding = true;
+                        // Which threads a hold reaches, once each: a thread that feeds the game's streaming (AMPR) with
+                        // long sleeps stalls it for the whole hold.
+                        var thread = Thread.CurrentThread.Name ?? $"managed {Environment.CurrentManagedThreadId}";
+                        if (HeldThreads.Count < 64 && HeldThreads.TryAdd(thread, 0))
+                        {
+                            Console.Error.WriteLine($"{HostCompileStallLog.Marker}holds thread '{thread}' (sleep of {requested.TotalMilliseconds:F0} ms)");
+                        }
+
                         // Reported under the gate so the held and released lines keep their order.
                         if (_holding++ == 0)
                         {

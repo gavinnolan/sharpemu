@@ -169,6 +169,7 @@ public static partial class VideoOutExports
         requestId = request.RequestId;
         // The CPU export and GPU capture can process the same request; count its acceptance once.
         PerfOverlay.RecordSubmit();
+        Audio.FrameLockedAudio.NoteFlip();
         ReportFrameRate(presented: false);
         return 0;
     }

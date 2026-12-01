@@ -159,6 +159,9 @@ public static class AudioOut2Exports
         // submitted and waited for.
         public volatile bool PushSeen;
 
+        // Seconds of audio pushed so far, against FrameLockedAudio's per-flip allowance (diagnostic switch).
+        public double FrameLockedPlayed;
+
         // The host stream the context's grains were last submitted to, read without the backend lock.
         public volatile IHostAudioStream? DeviceBackend;
 
@@ -559,6 +562,11 @@ public static class AudioOut2Exports
         }
 
         context.PushSeen = true;
+        if (FrameLockedAudio.Enabled)
+        {
+            context.FrameLockedPlayed = FrameLockedAudio.Wait(context.FrameLockedPlayed, (double)context.GrainSamples / context.Frequency);
+        }
+
         if (GuestThreadExecution.CurrentGuestThreadHandle is var producer and not 0 &&
             (!Producers.TryGetValue(producer, out var lastContext) || !ReferenceEquals(lastContext, context)))
         {

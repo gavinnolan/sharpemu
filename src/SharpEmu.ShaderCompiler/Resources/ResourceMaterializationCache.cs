@@ -325,7 +325,8 @@ public sealed partial class ResourceMaterializationCache
                         roots.Add(value);
             }
 
-            roots.AddRange(plan.Graph.Values);
+            // Every memory word of the program, also ones no output reaches: a word qualifies only when all its loads do.
+            roots.AddRange(plan.Graph.MemoryWords);
             var visited = new HashSet<ScalarValue>();
             var pending = new Stack<ScalarValue>(roots);
             while (pending.Count != 0)

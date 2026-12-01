@@ -113,7 +113,7 @@ public sealed class DeviceAddressRangePlannerTests
     public void MeshPointerIsPlannedButSystemScalarsRemainDynamic()
     {
         var program = Program(ScalarLoad(0, 0, 40, 8), ScalarLoad(8, 2, 48, 4), EndProgram(16));
-        var plan = ShaderResourcePlan.Extract(program, ShaderStage.Mesh, Hash, 0, 12);
+        var plan = ShaderResourcePlan.Extract(program, ShaderStage.Mesh, Hash, 0, 12, seal: false);
         Assert.Equal(0xFCUL, plan.Graph.ExcludedUserDataRegisters);
         Assert.Equal(new uint[] { 0, 1 }, BindingLayout.CollectUserDataRegisters(program, 0, 12,
             plan.Graph.ExcludedUserDataRegisters));

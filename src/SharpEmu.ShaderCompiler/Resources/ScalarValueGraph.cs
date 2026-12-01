@@ -68,6 +68,7 @@ public sealed partial class ScalarValueGraph
     // Index-aligned with Memory.Entries; null when the access has no descriptor value.
     public MemoryAccessBinding?[] Accesses { get; private set; } = [];
 
+    // Every node of the graph while it is planned; empty once sealed (MemoryWords stays whole).
     public IReadOnlyList<ScalarValue> Values => _values;
 
     internal Dictionary<uint, ScalarValue> BranchConditions { get; } = [];
@@ -413,8 +414,8 @@ public sealed partial class ScalarValueGraph
         return uses;
     }
 
-    // Planning interns values and asks where undefined ones came from; a finished plan only reads the graph (Values,
-    // Accesses and the nodes its sources hold). A session keeps a plan per program it ran, so the intern tables and origins
+    // Planning interns values and asks where undefined ones came from; a finished plan only reads the graph (its memory
+    // words, Accesses and the nodes its sources hold). A session keeps a plan per program it ran, so the intern tables and origins
     // of every plan stayed alive: about a sixth of the managed heap in a 1700-program GTA VI scene. Seal drops them once the
     // plan is built.
     private bool _sealed;
@@ -429,7 +430,21 @@ public sealed partial class ScalarValueGraph
         _internedValues.TrimExcess();
         _undefinedOrigins.Clear();
         _undefinedOrigins.TrimExcess();
+        // The value list kept every node of the program alive, also the ones no plan output reaches: 1.4 MB per plan, 46 % of
+        // a sealed plan (300 GTA VI compute plans: 408 of 892 MB). After planning only the address rebase reads the whole
+        // graph, and it looks at its memory words alone (ResourceMaterializationCache.RawCandidates), so those stay.
+        _sealedMemoryWords = CollectMemoryWords();
+        _values.Clear();
+        _values.TrimExcess();
     }
+
+    private ScalarValue[]? _sealedMemoryWords;
+
+    // Every scalar memory word the program reads, whether or not a plan output reaches it; still whole once the graph is sealed.
+    public IReadOnlyList<ScalarValue> MemoryWords => _sealedMemoryWords ?? CollectMemoryWords();
+
+    private ScalarValue[] CollectMemoryWords() => _values
+        .Where(static value => value.Kind is ScalarValueKind.ScalarAddressWord or ScalarValueKind.ScalarBufferWord).ToArray();
 
     // Hashes select a chain only. Full metadata and operand identity comparisons
     // preserve correctness on collisions and avoid allocating anything on a hit.

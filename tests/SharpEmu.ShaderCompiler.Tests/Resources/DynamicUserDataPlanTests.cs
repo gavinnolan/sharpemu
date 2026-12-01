@@ -19,8 +19,8 @@ public sealed class DynamicUserDataPlanTests
             ResourceTestProgram.MoveVectorFromScalar(20, 0, 16),
             ResourceTestProgram.EndProgram(24));
 
-        var known = ShaderResourcePlan.Extract(program, ShaderStage.Vertex, ResourceTestProgram.Hash, 8, 4, waveSize: 32);
-        var dynamic = ShaderResourcePlan.Extract(program, ShaderStage.Vertex, ResourceTestProgram.Hash, 8, 4, waveSize: 32, dynamicUserData: 2);
+        var known = ShaderResourcePlan.Extract(program, ShaderStage.Vertex, ResourceTestProgram.Hash, 8, 4, waveSize: 32, seal: false);
+        var dynamic = ShaderResourcePlan.Extract(program, ShaderStage.Vertex, ResourceTestProgram.Hash, 8, 4, waveSize: 32, dynamicUserData: 2, seal: false);
 
         Assert.Equal(4, known.TableReads.Count);
         Assert.Contains(known.Graph.Values, value => value.Kind == ScalarValueKind.UserData && value.UserDataRegister == 10);

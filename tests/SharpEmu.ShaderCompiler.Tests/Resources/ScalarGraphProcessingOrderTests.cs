@@ -25,7 +25,7 @@ public sealed class ScalarGraphProcessingOrderTests
         instructions.Add(BufferLoad(joinAddress, 8));
         instructions.Add(EndProgram(joinAddress + 8));
 
-        var plan = Extract(Program(instructions.ToArray()), userDataCount: 16);
+        var plan = Extract(Program(instructions.ToArray()), userDataCount: 16, seal: false);
         var graph = plan.Graph;
         var joinBlock = graph.ControlFlow.BlockByStartPc[joinAddress];
         Assert.Equal(pathCount, graph.ControlFlow.Predecessors[joinBlock].Count);

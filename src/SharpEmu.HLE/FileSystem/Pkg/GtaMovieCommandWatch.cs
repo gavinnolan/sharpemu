@@ -21,14 +21,18 @@ internal static unsafe class GtaMovieCommandWatch
 
     private static int _started;
 
-    // How many story movies (the credit cards) are playing (state 11) right now: FrameLockedAudio slows the cutscene clock
-    // to one movie frame per rendered frame while one is, since the game decodes one Bink frame per frame it renders.
+    // How many story movies (the credit cards) are decoding right now (state 11 and Bink's FrameNum past 1 - the game puts a
+    // card in state 11 seconds before its slot and only starts decoding at the slot): FrameLockedAudio slows the cutscene
+    // clock to one movie frame per rendered frame while one is, since the game decodes one Bink frame per frame it renders.
     public static volatile int StoryMoviesPlaying;
 
-    // True while the movie worker has commands queued. Its frame-buffer allocations (type 3) take minutes at one frame every
-    // few seconds, and a card's open queued behind them reaches the worker after the card's slot; on a console the queue
-    // drains in milliseconds, so FrameLockedAudio holds the cutscene at its movie step until it does.
+    // True while a story movie's open (a credit card) waits in the worker's queue. The worker's frame-buffer allocations
+    // (type 3) take minutes at one frame every few seconds, and a card's open queued behind them reaches the worker after
+    // the card's slot; on a console the queue drains in milliseconds, so FrameLockedAudio holds the cutscene at its movie
+    // step until the card's open is taken. (Holding for every queued command froze the lead-in for 15 min: gt195.)
     public static volatile bool MovieWorkPending;
+
+    private static readonly bool[] StoryPosted = new bool[Slots];
 
     public static void StartOnce()
     {
@@ -50,6 +54,7 @@ internal static unsafe class GtaMovieCommandWatch
         public int Error = -1;
         public ulong Bink = ulong.MaxValue;
         public uint Frame = uint.MaxValue;
+        public uint CurrentFrame;
         public long FrameLogged;
     }
 
@@ -75,7 +80,6 @@ internal static unsafe class GtaMovieCommandWatch
                 Log($"pending={pending} read index={index}");
             }
 
-            MovieWorkPending = pending > 0;
             // Commands as the game posts them (the worker may take one minutes later): slots up to the write index.
             if (ReadInt(WriteIndex) is { } write and >= 0 and < Slots)
             {
@@ -87,12 +91,14 @@ internal static unsafe class GtaMovieCommandWatch
                     var request = type == 4 ? ReadULong(slot + 0x2C0) ?? 0 : slot + 0x18;
                     var path = type is 0 or 2 or 4 ? ReadString(request, 0x100) : "";
                     Log($"posted slot={posted} type={type} path='{path}' pending={pending}");
+                    StoryPosted[posted] = path.StartsWith("story", StringComparison.Ordinal);
                 }
             }
 
             while (last != index)
             {
                 last = (last + 1) % Slots;
+                StoryPosted[last] = false;
                 var slot = Ring + 8 + (ulong)last * SlotSize;
                 var type = ReadByte(slot) ?? -1;
                 var movie = ReadULong(slot + 8) ?? 0;
@@ -112,11 +118,12 @@ internal static unsafe class GtaMovieCommandWatch
                 }
             }
 
+            MovieWorkPending = Array.IndexOf(StoryPosted, true) >= 0;
             var playing = 0;
             foreach (var movie in movies)
             {
                 Observe(movie);
-                if (movie.State == 11 && movie.Path.StartsWith("story", StringComparison.Ordinal))
+                if (movie.State == 11 && movie.CurrentFrame >= 2 && movie.Path.StartsWith("story", StringComparison.Ordinal))
                 {
                     playing++;
                 }
@@ -148,10 +155,12 @@ internal static unsafe class GtaMovieCommandWatch
 
         if (bink == 0 || ReadInt(bink + 0xC) is not { } frameNumber)
         {
+            movie.CurrentFrame = 0;
             return;
         }
 
         var frame = (uint)frameNumber;
+        movie.CurrentFrame = frame;
         var now = Environment.TickCount64;
         if (frame != movie.Frame && (movie.Frame == uint.MaxValue || now - movie.FrameLogged >= 2000))
         {

@@ -157,6 +157,7 @@ internal static class TranslationDiskCache
         "SHARPEMU_DIAG_GRAPHICS_WAIT" or "SHARPEMU_PIPELINE_WAIT_SECONDS" or
         // Guest sleeps held while the host compiles (HostCompileStall); command buffers read without waiting for the GPU.
         "SHARPEMU_HOLD_SLEEPS_DURING_COMPILES" or "SHARPEMU_DIAG_TRUST_COMMAND_BUFFERS" or
+        "SHARPEMU_DIAG_MAX_TESS_LEVEL" or
         // Draw and dispatch replay reuse recorded bindings (RenderRecorder, DrawReplay); no translation reads them.
         "SHARPEMU_DRAW_REPLAY" or "SHARPEMU_DISPATCH_REPLAY" or
         // Keyed per program below: only the programs it lists translate differently.

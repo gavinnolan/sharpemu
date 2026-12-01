@@ -88,8 +88,8 @@ internal sealed partial class RenderRecorder
                 data[Gen5TessellationData.GroupPatches] = offchipBuffers == 0 ? 0 : layout.PatchesPerGroup;
                 data[Gen5TessellationData.OffchipSlotBytes] = offchipSlotBytes;
                 data[Gen5TessellationData.FactorGroupBytes] = groupFactorBytes;
-                data[Gen5TessellationData.MinimumLevel] = record.Context.ShaderInterface.MinTessellationLevel;
-                data[Gen5TessellationData.MaximumLevel] = record.Context.ShaderInterface.MaxTessellationLevel;
+                data[Gen5TessellationData.MinimumLevel] = CapTessellationLevel(record.Context.ShaderInterface.MinTessellationLevel);
+                data[Gen5TessellationData.MaximumLevel] = CapTessellationLevel(record.Context.ShaderInterface.MaxTessellationLevel);
                 data[Gen5TessellationData.LocalDataSlotBytes] = localDataSlotBytes;
                 using (_host.BeginPreparation())
                 {
@@ -145,5 +145,22 @@ internal sealed partial class RenderRecorder
             state.Programs.VertexInput.Stage = originalDomainStage;
             _host.ResetBindings();
         }
+    }
+
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_MAX_TESS_LEVEL=<float>): the guest's tessellation level bounds (VGT_HOS_MIN/MAX_TESS_LEVEL, float
+    // bits) are lowered to at most this level. GTA VI's terrain draw (vertex 0xD898709CAB655C70) takes 0.4-2 s of GPU time per
+    // frame; a lower cap tells whether its factors are what costs it. Runtime data only, so no program translates again.
+    private static readonly float TessellationLevelCap = float.TryParse(Environment.GetEnvironmentVariable("SHARPEMU_DIAG_MAX_TESS_LEVEL"),
+        System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var cap) && cap >= 1 ? cap : 0;
+
+    private static uint CapTessellationLevel(uint bits)
+    {
+        if (TessellationLevelCap <= 0)
+        {
+            return bits;
+        }
+
+        var level = BitConverter.UInt32BitsToSingle(bits);
+        return float.IsNaN(level) || level > TessellationLevelCap ? BitConverter.SingleToUInt32Bits(TessellationLevelCap) : bits;
     }
 }

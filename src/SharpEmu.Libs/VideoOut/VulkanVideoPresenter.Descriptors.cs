@@ -1809,6 +1809,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
         private uint[] _tableBlockWords = new uint[64];
         private static long _tableBlocks;
+        private static long _disposedTableBuffers;
         private static long _descriptorsShadowed;
         private static readonly ThreadCounter _foundSetsHit = new();
         private static readonly ThreadCounter _sliceUseHits = new();
@@ -1849,7 +1850,14 @@ internal static unsafe partial class VulkanVideoPresenter
                 {
                     var (buffer, offset, available) = ObtainStorageBuffer(descriptor.Address, size, info.Buffers[index], bufferIdentifier, program.Hash);
                     _presenter.TraceBufferParameter(program.Hash, index, descriptor.Address, size, buffer.Handle.Handle, offset, info.Buffers[index].Written);
+                    if (buffer.Handle.Handle == 0 && Interlocked.Increment(ref _disposedTableBuffers) <= 16)
+                    {
+                        Console.Error.WriteLine($"[GPU][WARN] A table block binds a disposed buffer: program=0x{program.Hash:X16} slot={index} " +
+                            $"guest=0x{descriptor.Address:X16} size=0x{size:X} device=0x{buffer.DeviceAddress:X16} buffer={bufferIdentifier} worker={_worker}");
+                    }
+
                     var exact = buffer.DeviceAddress + offset;
+                    Gpu.Vulkan.DeviceFaultReport.NoteBoundAddress(exact, size, program.Hash, index, descriptor.Address, _scheduler.CurrentTick, _worker);
                     bias = (uint)(exact % sizeof(uint));
                     address = exact - bias;
                     var bytes = StorageBufferViewRange(size + bias, available + bias, ulong.MaxValue);
@@ -1870,6 +1878,7 @@ internal static unsafe partial class VulkanVideoPresenter
             flattened.CopyTo(words[(int)layout.TableFlattenedDword..]);
             Interlocked.Increment(ref _tableBlocks);
             var block = UploadTableBlock(System.Runtime.InteropServices.MemoryMarshal.AsBytes(words), program);
+            Gpu.Vulkan.DeviceFaultReport.NoteBoundAddress(block, (ulong)words.Length * sizeof(uint), program.Hash, -1, 0, _scheduler.CurrentTick, _worker);
             shaderData[layout.TableBlockDword] = (uint)block;
             shaderData[layout.TableBlockDword + 1] = (uint)(block >> 32);
         }

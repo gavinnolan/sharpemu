@@ -210,6 +210,41 @@ internal static unsafe class DeviceFaultReport
                 }
             }
         }
+
+        DescribeBoundAddresses(report, address);
+    }
+
+    // The device addresses table blocks handed to shaders (VulkanVideoPresenter.WriteTableBlock), the last 64k: a fault inside a
+    // freed buffer names the program and table slot that bound it, when (tick and buffer sequence), and from which thread.
+    // Slot -1 is the table block itself. Torn entries are possible (diagnostics only).
+    private const int BoundAddressRing = 1 << 16;
+    private static readonly (ulong Address, ulong Size, ulong Hash, int Slot, ulong Guest, ulong Tick, long Sequence, bool Worker)[]
+        BoundAddresses = new (ulong, ulong, ulong, int, ulong, ulong, long, bool)[BoundAddressRing];
+    private static long _boundAddressCount;
+
+    internal static void NoteBoundAddress(ulong address, ulong size, ulong hash, int slot, ulong guest, ulong tick, bool worker)
+    {
+        if (!Requested || address == 0) return;
+        var index = Interlocked.Increment(ref _boundAddressCount) - 1;
+        BoundAddresses[index & (BoundAddressRing - 1)] = (address, size, hash, slot, guest, tick, Volatile.Read(ref _sequence), worker);
+    }
+
+    private static void DescribeBoundAddresses(System.Text.StringBuilder report, ulong address)
+    {
+        var count = Volatile.Read(ref _boundAddressCount);
+        var shown = 0;
+        for (var back = 1L; back <= Math.Min(count, BoundAddressRing) && shown < 8; back++)
+        {
+            var entry = BoundAddresses[(count - back) & (BoundAddressRing - 1)];
+            if (address < entry.Address || address - entry.Address >= Math.Max(entry.Size, 1)) continue;
+            report.AppendLine(
+                $"[GPU][FAULT]   bound by program 0x{entry.Hash:X16} slot={entry.Slot} at 0x{entry.Address:X16}+0x{entry.Size:X} " +
+                $"guest=0x{entry.Guest:X16} tick={entry.Tick} seq={entry.Sequence} worker={entry.Worker} ({back} bindings ago)");
+            shown++;
+        }
+
+        if (shown == 0)
+            report.AppendLine($"[GPU][FAULT]   no table block of the last {Math.Min(count, BoundAddressRing)} bound this address");
     }
 
     private static string Text(byte* text) => Marshal.PtrToStringUTF8((nint)text) ?? string.Empty;

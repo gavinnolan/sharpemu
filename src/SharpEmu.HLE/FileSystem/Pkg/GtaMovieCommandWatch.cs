@@ -13,6 +13,7 @@ namespace SharpEmu.HLE.FileSystem.Pkg;
 internal static unsafe class GtaMovieCommandWatch
 {
     private const ulong Ring = 0x80E52FC48UL;
+    private const ulong WriteIndex = 0x80E53FC20UL;
     private const ulong ReadIndex = 0x80E53FC24UL;
     private const ulong Pending = 0x80E53FC28UL;
     private const int Slots = 0x42;
@@ -23,6 +24,11 @@ internal static unsafe class GtaMovieCommandWatch
     // How many story movies (the credit cards) are playing (state 11) right now: FrameLockedAudio slows the cutscene clock
     // to one movie frame per rendered frame while one is, since the game decodes one Bink frame per frame it renders.
     public static volatile int StoryMoviesPlaying;
+
+    // True while the movie worker has commands queued. Its frame-buffer allocations (type 3) take minutes at one frame every
+    // few seconds, and a card's open queued behind them reaches the worker after the card's slot; on a console the queue
+    // drains in milliseconds, so FrameLockedAudio holds the cutscene at its movie step until it does.
+    public static volatile bool MovieWorkPending;
 
     public static void StartOnce()
     {
@@ -52,6 +58,7 @@ internal static unsafe class GtaMovieCommandWatch
         var movies = new List<Movie>();
         var last = ReadInt(ReadIndex) ?? 0;
         var lastPending = -1;
+        var posted = ReadInt(WriteIndex) ?? 0;
         Log($"watching the movie command ring: read index {last}");
         while (true)
         {
@@ -66,6 +73,21 @@ internal static unsafe class GtaMovieCommandWatch
             {
                 lastPending = pending;
                 Log($"pending={pending} read index={index}");
+            }
+
+            MovieWorkPending = pending > 0;
+            // Commands as the game posts them (the worker may take one minutes later): slots up to the write index.
+            if (ReadInt(WriteIndex) is { } write and >= 0 and < Slots)
+            {
+                while (posted != write)
+                {
+                    posted = (posted + 1) % Slots;
+                    var slot = Ring + 8 + (ulong)posted * SlotSize;
+                    var type = ReadByte(slot) ?? -1;
+                    var request = type == 4 ? ReadULong(slot + 0x2C0) ?? 0 : slot + 0x18;
+                    var path = type is 0 or 2 or 4 ? ReadString(request, 0x100) : "";
+                    Log($"posted slot={posted} type={type} path='{path}' pending={pending}");
+                }
             }
 
             while (last != index)

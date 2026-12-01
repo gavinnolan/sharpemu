@@ -27,7 +27,10 @@ internal static class FrameLockedAudio
             : 0;
 
     private static double CurrentPerFlip =>
-        DuringMovieSeconds > 0 && HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 ? DuringMovieSeconds : PerFlipSeconds;
+        DuringMovieSeconds > 0 &&
+        (HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 || HLE.FileSystem.Pkg.GtaMovieCommandWatch.MovieWorkPending)
+            ? DuringMovieSeconds
+            : PerFlipSeconds;
 
     private static readonly object Gate = new();
     private static double _allowed;

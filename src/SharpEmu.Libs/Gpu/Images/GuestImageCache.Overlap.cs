@@ -490,14 +490,18 @@ public sealed partial class GuestImageCache
         {
             // An image of a streamed chain's resident levels shares only an identical chain (the
             // same-backing match). It is a copy of guest memory that a lookup recreates cheaply, so
-            // another resource over its range replaces it; a request for resident levels over
-            // another image is a separate texture (the lookup took the whole chain when that image
-            // holds GPU contents).
+            // another resource over the levels it holds replaces it; a request for resident levels
+            // over another image is a separate texture (the lookup took the whole chain when that
+            // image holds GPU contents). The levels a streamed chain does not hold lie in memory its
+            // neighbours own, so a neighbour over only those leaves it in place.
             // A texture over the same streamed area as another texture is a second read-only copy of the same guest
             // bytes, so both stay coherent side by side: replacing one at each lookup of the other recreated and
             // reuploaded streamed textures tens of thousands of times a frame. A target or storage image writes the
             // range, so the copy goes.
-            if (cachedInfo.FirstLevel != 0 && !cached.IsGpuModified && role != ImageRole.Texture)
+            var requestedHeld = requested.HeldGuestRange;
+            var cachedHeld = cachedInfo.HeldGuestRange;
+            if (cachedInfo.FirstLevel != 0 && !cached.IsGpuModified && role != ImageRole.Texture &&
+                GuestRangeOverlap.Bytes(requestedHeld.Address, requestedHeld.Size, cachedHeld.Address, cachedHeld.Size))
             {
                 cached.Binding.NeedsRebind |= cached.Binding.IsBound || cached.Binding.IsTarget;
                 ReleaseImage(cachedImageIdentifier);

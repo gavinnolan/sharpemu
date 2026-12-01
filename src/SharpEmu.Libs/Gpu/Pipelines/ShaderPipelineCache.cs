@@ -2087,6 +2087,14 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         }
     }
 
+    public void StartComputePipeline(ComputeInputInfo input, ShaderProgram program)
+    {
+        if (_host.CompilesComputePipelinesAsynchronously)
+        {
+            TryCreateComputePipeline(input, program, out _);
+        }
+    }
+
     public Task? GetComputePipelineCompletion(ShaderProgram program)
     {
         lock (_pipelineGate)

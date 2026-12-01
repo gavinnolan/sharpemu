@@ -170,10 +170,10 @@ internal static unsafe partial class VulkanVideoPresenter
         var hostToStorage = dataFormat switch
         {
             9 when componentSwap == 1 => new Gen5ColorComponentMapping(0xC6),
-            10 when componentSwap == 1 && numberType is 0 or 6 or 9 =>
-                new Gen5ColorComponentMapping(0xC6),
             17 => new Gen5ColorComponentMapping(0xC6),
             18 or 19 => new Gen5ColorComponentMapping(0x1B),
+            10 when componentSwap == 1 && numberType is 0 or 6 or 9 =>
+                new Gen5ColorComponentMapping(0xC6),
             _ => Gen5ColorComponentMapping.Identity,
         };
         result = new VulkanRenderTargetFormat(

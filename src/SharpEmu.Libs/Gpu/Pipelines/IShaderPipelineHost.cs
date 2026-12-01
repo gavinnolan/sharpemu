@@ -141,6 +141,10 @@ internal interface IShaderPipelineHost
     // record instead of rejecting the program.
     bool SupportsBindlessHeap => false;
 
+    // The device has shaderSampledImageArrayNonUniformIndexing enabled, so a program can read an element of a sampled
+    // image array at an index that differs between lanes.
+    bool NonUniformSampledImageIndexingEnabled => false;
+
     // The sample counts a pipeline without attachments can rasterize at.
     SampleCountFlags NoAttachmentSampleCounts { get; }
 
@@ -223,4 +227,7 @@ internal interface IShaderPipelineHost
         handle = CreateComputePipeline(description);
         return true;
     }
+
+    // Whether TryCreateComputePipeline returns while the compile runs on another thread.
+    bool CompilesComputePipelinesAsynchronously => false;
 }

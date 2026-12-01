@@ -244,4 +244,9 @@ public interface IShaderPipelineProvider
         handle = CreateComputePipeline(input, program);
         return true;
     }
+
+    // Starts the pipeline's compile without waiting for it, for a provider that compiles asynchronously.
+    void StartComputePipeline(ComputeInputInfo input, ShaderProgram program)
+    {
+    }
 }

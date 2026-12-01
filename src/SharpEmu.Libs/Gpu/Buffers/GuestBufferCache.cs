@@ -2792,6 +2792,64 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
         CompleteRetirementAfterSubmittedWork(bufferIdentifier);
     }
 
+    // LOCAL DIAGNOSTIC (with SHARPEMU_DEVICE_FAULT_REPORT=1): every 30 s one 4 MB window of the device-address page table is
+    // copied back after all work recorded so far and compared with the shadow. GTA VI's device faults read through an entry
+    // the shadow had retired minutes before: a mismatch here names the page, what the GPU holds and what it should hold.
+    private GpuBuffer? _pageTableCheck;
+    private long _nextPageTableCheck;
+    private int _pageTableCheckRound;
+    private static long _pageTableMismatches;
+
+    public void VerifyPageTableSample()
+    {
+        if (!Diagnostics.PageTableShadow.Enabled)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (now < _nextPageTableCheck)
+        {
+            return;
+        }
+
+        _nextPageTableCheck = now + 30_000;
+        const ulong window = 4 * MiB;
+        const ulong pagesPerWindow = window / sizeof(ulong);
+        var start = Diagnostics.PageTableShadow.PickWindow(pagesPerWindow, _pageTableCheckRound++);
+        if (start == ulong.MaxValue || (start + pagesPerWindow) * sizeof(ulong) > BdaPageTableSize)
+        {
+            return;
+        }
+
+        _pageTableCheck ??= new GpuBuffer(_device, _scheduler, GpuBufferUsage.Download, 0, GpuBuffer.AllFlags, window);
+        var expected = Diagnostics.PageTableShadow.Snapshot(start, (int)pagesPerWindow);
+        _pageTableCheck.CopyFrom(_scheduler.Current, _bdaPageTable, start * sizeof(ulong), 0, window);
+        _scheduler.Wait(_scheduler.CurrentTick);
+        var actual = MemoryMarshal.Cast<byte, ulong>(_pageTableCheck.ReadMapped(0, window));
+        var mismatches = 0;
+        var reported = 0;
+        for (var index = 0; index < actual.Length; index++)
+        {
+            if (actual[index] == expected[index])
+            {
+                continue;
+            }
+
+            mismatches++;
+            if (reported++ < 6)
+            {
+                var page = start + (ulong)index;
+                Console.Error.WriteLine(FormattableString.Invariant(
+                    $"[GPU][PAGE_TABLE_CHECK] page guest=0x{page << CachingPageBits:X} gpu=0x{actual[index]:X} shadow=0x{expected[index]:X} | {Diagnostics.PageTableShadow.Describe(actual[index])}"));
+            }
+        }
+
+        var total = Interlocked.Add(ref _pageTableMismatches, mismatches);
+        Console.Error.WriteLine(FormattableString.Invariant(
+            $"[GPU][PAGE_TABLE_CHECK] window guest=0x{start << CachingPageBits:X} pages={pagesPerWindow} mismatches={mismatches} total={total}"));
+    }
+
     private void WriteDataBuffer(GpuBuffer buffer, ulong address, ReadOnlySpan<byte> source)
     {
         var staging = _stageCapacity.Request((ulong)source.Length);

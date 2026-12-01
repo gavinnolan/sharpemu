@@ -79,6 +79,40 @@ internal static class PageTableShadow
                 $"[GPU][STALE_PAGE_ENTRY] n={reports} reason={reason} buffer cpu=0x{cpuAddress:X} size=0x{size:X} device=0x{deviceAddress:X} stale_pages={stale} first_stale_page=0x{firstStale << PageBits:X}"));
     }
 
+    // The first page of an aligned window of pagesPerWindow pages that holds the round-th entry (cycling through them), or
+    // ulong.MaxValue while the table is empty: the window the GPU copy check reads back next.
+    public static ulong PickWindow(ulong pagesPerWindow, int round)
+    {
+        if (!Enabled) return ulong.MaxValue;
+        lock (Gate)
+        {
+            if (Entries.Count == 0) return ulong.MaxValue;
+            var skip = (int)((uint)round * 7919u % (uint)Entries.Count);
+            foreach (var page in Entries.Keys)
+            {
+                if (skip-- == 0) return page / pagesPerWindow * pagesPerWindow;
+            }
+        }
+
+        return ulong.MaxValue;
+    }
+
+    // The entries the shadow holds for count pages from firstPage (0 for none).
+    public static ulong[] Snapshot(ulong firstPage, int count)
+    {
+        var entries = new ulong[count];
+        if (!Enabled) return entries;
+        lock (Gate)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                Entries.TryGetValue(firstPage + (ulong)index, out entries[index]);
+            }
+        }
+
+        return entries;
+    }
+
     // Every guest page whose entry window [entry, entry + page) holds the device address.
     public static string Describe(ulong address)
     {

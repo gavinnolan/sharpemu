@@ -2219,7 +2219,7 @@ internal static unsafe partial class VulkanVideoPresenter
                         try { cache = ResolveGuestPipelineCache(cacheSource); }
                         finally { ComputeCompileProfile.Record(ComputeCompileProfile.Part.CacheLoad, cacheStart); }
                         var driverStart = ComputeCompileProfile.Start();
-                        try { return CompileComputePipeline(vk, device, cache, computeModule, layout, requiredSubgroupSize); }
+                        try { return CompileComputePipeline(vk, device, cache, computeModule, layout, requiredSubgroupSize, hash: started.Hash); }
                         finally { ComputeCompileProfile.Record(ComputeCompileProfile.Part.DriverCompile, driverStart); }
                     }
                     finally
@@ -2248,6 +2248,28 @@ internal static unsafe partial class VulkanVideoPresenter
             return false;
         }
 
+        // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_UNOPTIMIZED_COMPUTE=<hex hash>,...): these compute programs compile with
+        // VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT. GTA VI's 0x59A1AC7F3700DF24 and 0x8DD5C2DA13BE9B97 never finish in
+        // NVIDIA's optimizer within a session, so every dispatch of them is skipped; an unoptimised pipeline that runs slowly
+        // still runs.
+        private static readonly HashSet<ulong> _unoptimizedComputeHashes = ParseHashList(
+            Environment.GetEnvironmentVariable("SHARPEMU_DIAG_UNOPTIMIZED_COMPUTE"));
+
+        private static HashSet<ulong> ParseHashList(string? text)
+        {
+            var hashes = new HashSet<ulong>();
+            foreach (var item in (text ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (ulong.TryParse(item.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? item[2..] : item,
+                        System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash))
+                {
+                    hashes.Add(hash);
+                }
+            }
+
+            return hashes;
+        }
+
         // vkCreateComputePipelines is the only call here; Vulkan synchronises host
         // access to the pipeline cache internally, so several may run at once.
         private Pipeline CompileComputePipeline(
@@ -2257,8 +2279,15 @@ internal static unsafe partial class VulkanVideoPresenter
             ShaderModule module,
             PipelineLayout layout,
             uint requiredSubgroupSize,
-            bool prewarm = false)
+            bool prewarm = false,
+            ulong hash = 0)
         {
+            var unoptimized = hash != 0 && _unoptimizedComputeHashes.Contains(hash);
+            if (unoptimized)
+            {
+                Console.Error.WriteLine($"[GPU][INFO] Compute pipeline compiles unoptimised: cs=0x{hash:X16} prewarm={prewarm}.");
+            }
+
             var entryPoint = (byte*)SilkMarshal.StringToPtr("main");
             try
             {
@@ -2278,11 +2307,15 @@ internal static unsafe partial class VulkanVideoPresenter
                 var pipelineInfo = new ComputePipelineCreateInfo
                 {
                     SType = StructureType.ComputePipelineCreateInfo,
+                    Flags = unoptimized ? PipelineCreateFlags.CreateDisableOptimizationBit : 0,
                     Stage = stageInfo,
                     Layout = layout,
                 };
+                // With the flags2 structure chained (pipeline binaries) the legacy flags are ignored: pass the bit there too.
                 var result = CreatePipelineWithBinaries(&pipelineInfo, &pipelineInfo.PNext, cache,
-                    &CreateComputePipelineCall, out var pipeline, out _, prewarmCompute: prewarm);
+                    &CreateComputePipelineCall, out var pipeline, out _,
+                    extraFlags: unoptimized ? (PipelineCreateFlags2)PipelineCreateFlags.CreateDisableOptimizationBit : 0,
+                    prewarmCompute: prewarm);
                 if (result != Result.Success)
                 {
                     throw SubmissionScheduler.Fatal($"vkCreateComputePipelines(async) failed: {result}.");

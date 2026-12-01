@@ -323,8 +323,49 @@ public sealed class Ps5PackageSource : IApp0Source
         Console.Error.WriteLine(line);
         // The header's second word is the file's size less 8: reads inside it after this one are the decoder streaming it.
         var size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]) + 8UL;
+        if ((ulong)bytes.Length >= size)
+        {
+            // Read whole in one go (the UI movies, decoded from memory): nothing more to follow, and tracking it would
+            // push a streamed movie out of the slots.
+            return;
+        }
+
         var slot = (int)((uint)Interlocked.Increment(ref _trackedMovieCursor) % (uint)TrackedMovies.Length);
-        Volatile.Write(ref TrackedMovies[slot], new MovieReads(node, offset, offset + size, $"{node.Name}+0x{offset:X}"));
+        var label = $"{node.Name}+0x{offset:X}";
+        Volatile.Write(ref TrackedMovies[slot], new MovieReads(node, offset, offset + size, label));
+        if (!label.StartsWith("movies", StringComparison.Ordinal))
+        {
+            // GTA VI's Bink keeps its last error text at 0x80AD944C0 (BinkGetError's buffer): what it says once the open
+            // has had time to fail is why the movie stops at its header.
+            var before = ReadBinkError();
+            _ = Task.Run(async () =>
+            {
+                foreach (var delay in new[] { 300, 3000 })
+                {
+                    await Task.Delay(delay).ConfigureAwait(false);
+                    Console.Error.WriteLine($"[MEDIA][INFO] Bink error {delay} ms after {label} opened: '{ReadBinkError()}' (before '{before}')");
+                }
+            });
+        }
+    }
+
+    private static unsafe string ReadBinkError()
+    {
+        const ulong ErrorBuffer = 0x80AD944C0UL;
+        if (HostMemory.Query((void*)ErrorBuffer, out var info) == 0 || info.State != 0x1000 || (info.Protect & 0x101) != 0 ||
+            info.BaseAddress + info.RegionSize < ErrorBuffer + 128)
+        {
+            return "<unreadable>";
+        }
+
+        var text = new ReadOnlySpan<byte>((void*)ErrorBuffer, 128);
+        var end = text.IndexOf((byte)0);
+        // Bink's file callbacks (open, read, seek) at 0x80A5F2298: the read is the one that comes back short.
+        const ulong FileCallbacks = 0x80A5F2298UL;
+        var callbacks = HostMemory.Query((void*)FileCallbacks, out var table) != 0 && table.State == 0x1000 && (table.Protect & 0x101) == 0
+            ? $" open=0x{*(ulong*)FileCallbacks:X} read=0x{*(ulong*)(FileCallbacks + 8):X} seek=0x{*(ulong*)(FileCallbacks + 16):X}"
+            : string.Empty;
+        return System.Text.Encoding.ASCII.GetString(end < 0 ? text : text[..end]) + callbacks;
     }
 
     // A movie whose header was read, and what of it has been read since: whether (and how far) its decoder streams it.
@@ -340,7 +381,7 @@ public sealed class Ps5PackageSource : IApp0Source
         public long Furthest;
     }
 
-    private static readonly MovieReads?[] TrackedMovies = new MovieReads?[8];
+    private static readonly MovieReads?[] TrackedMovies = new MovieReads?[32];
 
     // The emulator frames that led to a package read, nearest first, without the package source's own.
     private static string ReadCaller()
@@ -362,8 +403,36 @@ public sealed class Ps5PackageSource : IApp0Source
             }
         }
 
-        return string.Join(" < ", names);
+        return string.Join(" < ", names) + " guest " + GuestCaller();
     }
+
+    // The guest thread and the game return addresses above the import call that read: the import's own return, then
+    // the eboot text addresses found on the guest stack (a scan, so some are stale frames, but the decoder's are there).
+    private static unsafe string GuestCaller()
+    {
+        if (!GuestThreadExecution.TryGetCurrentImportCallFrame(out var frame) || frame.ResumeRsp == 0)
+        {
+            return "none";
+        }
+
+        var found = new List<string> { $"0x{frame.ReturnRip:X}" };
+        var rsp = frame.ResumeRsp;
+        if (HostMemory.Query((void*)rsp, out var info) != 0 && info.State == 0x1000 && (info.Protect & 0x101) == 0)
+        {
+            var end = Math.Min(rsp + 0x1800, info.BaseAddress + info.RegionSize);
+            for (var slot = rsp & ~7UL; slot + 8 <= end && found.Count < 12; slot += 8)
+            {
+                var value = *(ulong*)slot;
+                if (value >= 0x800001000UL && value < 0x808F6C000UL && value != frame.ReturnRip)
+                {
+                    found.Add($"+{slot - rsp:X}:0x{value:X}");
+                }
+            }
+        }
+
+        return $"thread='{Thread.CurrentThread.Name}' " + string.Join(",", found);
+    }
+
     private static int _trackedMovieCursor = -1;
 
     // Notes a movie's header, then counts the reads inside each open movie, logging at 1, 2, 4, 8... reads and when the

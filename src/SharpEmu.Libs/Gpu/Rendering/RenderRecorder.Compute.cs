@@ -133,7 +133,9 @@ internal sealed partial class RenderRecorder
     private static readonly TimeSpan ComputePipelineWaitBound =
         Environment.GetEnvironmentVariable("SHARPEMU_DIAG_COMPUTE_WAIT") == "1" // LOCAL DIAGNOSTIC (not for PR)
             ? TimeSpan.FromDays(1)
-            : TimeSpan.FromMilliseconds(100);
+            : Gpu.Pipelines.PipelineWait.WaitBound > TimeSpan.FromMilliseconds(100)
+                ? Gpu.Pipelines.PipelineWait.WaitBound
+                : TimeSpan.FromMilliseconds(100);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, long> _dispatchesSkippedForCompile = new();
 
     // False when the pipeline still compiles after the bound: the dispatch is skipped and the compile keeps running for a
@@ -145,8 +147,13 @@ internal sealed partial class RenderRecorder
             return true;
         }
 
+        // A pipeline that already used up a long wait gets the short default afterwards (see PipelineWait).
+        var bound = ComputePipelineWaitBound > TimeSpan.FromMilliseconds(100) && ComputePipelineWaitBound < TimeSpan.FromDays(1) &&
+            _dispatchesSkippedForCompile.ContainsKey(program.Hash)
+                ? TimeSpan.FromMilliseconds(100)
+                : ComputePipelineWaitBound;
         var deadline = System.Diagnostics.Stopwatch.GetTimestamp() +
-            (long)(ComputePipelineWaitBound.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+            (long)(bound.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
         using (VideoOut.RenderPhaseProfile.MeasureDetail(VideoOut.RenderPhaseProfile.Phase.ComputePipelineWait))
         {
             while (!_pipelines.TryCreateComputePipeline(input, handle, out pipeline))

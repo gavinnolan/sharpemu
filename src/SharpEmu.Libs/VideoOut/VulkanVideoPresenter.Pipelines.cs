@@ -1280,6 +1280,29 @@ internal static unsafe partial class VulkanVideoPresenter
             }
         }
 
+        public bool WaitForGraphicsPipeline(GraphicsPipelineDescription description, TimeSpan timeout)
+        {
+            PendingGraphicsPipeline? pending;
+            lock (_pendingGraphicsPipelines)
+            {
+                if (!_pendingGraphicsPipelines.TryGetValue(description, out pending) || pending.Compile.IsCompleted)
+                {
+                    return true;
+                }
+            }
+
+            using var waitScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.GraphicsPipelineDriver);
+            try
+            {
+                return pending.Compile.Wait(timeout);
+            }
+            catch (AggregateException)
+            {
+                // A failed compile throws when its pipeline is taken.
+                return true;
+            }
+        }
+
         public bool TryCreateGraphicsPipeline(GraphicsPipelineDescription description, out PipelineHandle handle)
         {
             lock (_pendingGraphicsPipelines)

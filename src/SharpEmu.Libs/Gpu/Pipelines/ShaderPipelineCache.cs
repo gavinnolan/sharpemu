@@ -1647,12 +1647,43 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         ShaderProgram pixelProgram,
         out PipelineHandle handle)
     {
+        var deadline = 0L;
         while (!TryCreateGraphicsPipeline(colors, in depth, vertexInput, pixelInput, context, in rendering, topology,
             primitiveRestartEnabled, disableBlending, vertexProgram, pixelProgram, out handle, out var compiling))
         {
             if (compiling is not null)
             {
-                return false;
+                if (GraphicsWait)
+                {
+                    _host.WaitForGraphicsPipeline(compiling);
+                    continue;
+                }
+
+                if (PipelineWait.WaitBound <= TimeSpan.Zero)
+                {
+                    return false;
+                }
+
+                if (PipelineWait.GaveUp(vertexProgram, pixelProgram))
+                {
+                    PipelineWait.NoteSkippedDraw(vertexProgram, pixelProgram);
+                    return false;
+                }
+
+                if (deadline == 0)
+                {
+                    deadline = System.Diagnostics.Stopwatch.GetTimestamp() + (long)(PipelineWait.WaitBound.TotalSeconds * System.Diagnostics.Stopwatch.Frequency);
+                }
+
+                var remaining = deadline - System.Diagnostics.Stopwatch.GetTimestamp();
+                if (remaining <= 0 || !_host.WaitForGraphicsPipeline(compiling,
+                        TimeSpan.FromTicks(remaining * TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency)))
+                {
+                    PipelineWait.NoteSkippedDraw(vertexProgram, pixelProgram);
+                    return false;
+                }
+
+                continue;
             }
 
             Thread.Sleep(1);
@@ -1660,6 +1691,10 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
 
         return true;
     }
+
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_GRAPHICS_WAIT=1): a draw waits for its compiling pipeline instead of being skipped, so a
+    // pass the title runs once (a cache it fills at scene start, say) is never dropped while its pipeline compiles.
+    private static readonly bool GraphicsWait = Environment.GetEnvironmentVariable("SHARPEMU_DIAG_GRAPHICS_WAIT") == "1";
 
     // compiling: the description of the compile the host still runs when this returns false.
     private bool TryCreateGraphicsPipeline(

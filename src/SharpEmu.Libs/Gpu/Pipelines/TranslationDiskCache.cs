@@ -154,6 +154,7 @@ internal static class TranslationDiskCache
         "SHARPEMU_DIAG_SKIP_FAULT_RIP" or "SHARPEMU_DIAG_SKIP_COMPUTE_HASH" or "SHARPEMU_IGNORE_INT41" or
         "SHARPEMU_GPU_CHECKPOINTS" or "SHARPEMU_DEVICE_FAULT_REPORT" or "SHARPEMU_LINKED_COMPILE_MARGIN_GB" or
         "SHARPEMU_SHADER_PREWARM_WAIT" or "SHARPEMU_STRICT_COMPUTE" or "SHARPEMU_SKIP_RT" or "SHARPEMU_DIAG_COMPUTE_WAIT" or
+        "SHARPEMU_DIAG_GRAPHICS_WAIT" or "SHARPEMU_PIPELINE_WAIT_SECONDS" or
         // Draw and dispatch replay reuse recorded bindings (RenderRecorder, DrawReplay); no translation reads them.
         "SHARPEMU_DRAW_REPLAY" or "SHARPEMU_DISPATCH_REPLAY" or
         // Keyed per program below: only the programs it lists translate differently.

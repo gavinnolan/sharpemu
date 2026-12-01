@@ -192,6 +192,13 @@ internal interface IShaderPipelineHost
     {
     }
 
+    // As WaitForGraphicsPipeline, for at most timeout; false when the compile still runs.
+    bool WaitForGraphicsPipeline(GraphicsPipelineDescription description, TimeSpan timeout)
+    {
+        WaitForGraphicsPipeline(description);
+        return true;
+    }
+
     // A pixel program was created; the host can start compiling what depends on the program alone.
     void PixelProgramCreated(ShaderProgramInfo program, ulong module)
     {

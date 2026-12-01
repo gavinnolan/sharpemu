@@ -271,6 +271,13 @@ public static partial class KernelRuntimeCompatExports
             seconds = now.ToUnixTimeSeconds();
             nanoseconds = (now.Ticks % TimeSpan.TicksPerSecond) * 100;
         }
+        else if (GuestFrameClock.Enabled)
+        {
+            var elapsed = GuestFrameClock.ElapsedHostTicks();
+            var frequency = GuestFrameClock.HostFrequency;
+            seconds = (long)(elapsed / frequency);
+            nanoseconds = (long)((UInt128)(elapsed % frequency) * 1_000_000_000UL / frequency);
+        }
         else
         {
             var processStartCounter = _processStartCounter;
@@ -360,11 +367,13 @@ public static partial class KernelRuntimeCompatExports
 
     internal static ulong TscFrequency => _kernelTscFrequency;
 
+    internal static ulong HostTscFrequency => _hostTscFrequency;
+
     internal static ulong GuestTscMultiplier => _guestTscMultiplier;
 
     internal static bool HostTscIsRdtsc => _rdtscReader is not null;
 
-    internal static ulong ReadTscCounter() => ScaleTsc(
+    internal static ulong ReadTscCounter() => GuestFrameClock.Enabled ? GuestFrameClock.ReadGuestTsc() : ScaleTsc(
         TryReadHostTsc(out var counter) ? counter : unchecked((ulong)Math.Max(0, Stopwatch.GetTimestamp())),
         _guestTscMultiplier);
 
@@ -418,6 +427,11 @@ public static partial class KernelRuntimeCompatExports
 
     internal static ulong ReadProcessTimeMicroseconds()
     {
+        if (GuestFrameClock.Enabled)
+        {
+            return (ulong)((UInt128)GuestFrameClock.ElapsedHostTicks() * 1_000_000UL / GuestFrameClock.HostFrequency);
+        }
+
         var elapsedTicks = Stopwatch.GetTimestamp() - _processStartCounter;
         var micros = elapsedTicks * 1_000_000L / Stopwatch.Frequency;
         return unchecked((ulong)Math.Max(0, micros));
@@ -435,7 +449,9 @@ public static partial class KernelRuntimeCompatExports
     }
 
     internal static ulong ReadProcessTimeCounter()
-        => ReadProcessTimeCounterAt(Stopwatch.GetTimestamp());
+        => GuestFrameClock.Enabled
+            ? (ulong)((UInt128)GuestFrameClock.ElapsedHostTicks() * (ulong)Stopwatch.Frequency / GuestFrameClock.HostFrequency)
+            : ReadProcessTimeCounterAt(Stopwatch.GetTimestamp());
 
     internal static ulong ReadProcessTimeCounterAt(long timestamp)
     {

@@ -12,7 +12,7 @@ internal static class RdtscRewrite
     internal static ulong Multiplier { get; } =
         KernelRuntimeCompatExports.HostTscIsRdtsc ? KernelRuntimeCompatExports.GuestTscMultiplier : 0;
 
-    internal static bool IsRequired => Multiplier != 0;
+    internal static bool IsRequired => Multiplier != 0 || GuestFrameClock.Enabled;
 
     internal const int MaximumExpansionBytes = 64;
 
@@ -50,6 +50,22 @@ internal static class RdtscRewrite
 
     internal static void EmitExpansion(Assembler a, in Instruction instruction, ulong multiplier)
     {
+        if (GuestFrameClock.Enabled)
+        {
+            // LOCAL DIAGNOSTIC: the frame clock's thunk returns guest TSC ticks in edx:eax and keeps every other register
+            // and the flags. The call steps over the 128-byte red zone a leaf function may keep below rsp.
+            if (instruction.Code == Code.Rdtscp)
+            {
+                a.rdtscp();
+            }
+
+            a.lea(rsp, __[rsp - 128]);
+            a.mov(rax, (ulong)GuestFrameClockThunk.Address);
+            a.call(rax);
+            a.lea(rsp, __[rsp + 128]);
+            return;
+        }
+
         if (instruction.Code == Code.Rdtscp)
         {
             a.rdtscp();

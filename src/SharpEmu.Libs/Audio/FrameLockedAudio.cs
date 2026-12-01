@@ -26,6 +26,11 @@ internal static class FrameLockedAudio
             ? movieMs / 1000.0
             : 0;
 
+    // A card decodes or its open waits in the movie queue: the cutscene should step one movie frame per rendered frame.
+    public static bool MovieMode =>
+        DuringMovieSeconds > 0 &&
+        (HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 || HLE.FileSystem.Pkg.GtaMovieCommandWatch.MovieWorkPending);
+
     private static double CurrentPerFlip =>
         DuringMovieSeconds > 0 &&
         (HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 || HLE.FileSystem.Pkg.GtaMovieCommandWatch.MovieWorkPending)

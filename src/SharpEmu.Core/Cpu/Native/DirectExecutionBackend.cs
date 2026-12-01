@@ -1528,7 +1528,11 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		}
 
 		var tscMultiplier = KernelRuntimeCompatExports.GuestTscMultiplier;
-		ReadOnlySpan<byte> code = nid switch
+		// LOCAL DIAGNOSTIC: with the guest frame clock on, both time stubs read it through its thunk.
+		var frameClock = GuestFrameClock.Enabled && nid is "-2IRUCO--PM" or "fgxnMeTNUtY";
+		ReadOnlySpan<byte> code = frameClock
+			? (nid == "fgxnMeTNUtY" ? SharpEmu.Core.Loader.GuestFrameClockThunk.ProcessTimeCounterStub() : SharpEmu.Core.Loader.GuestFrameClockThunk.ReadTscStub())
+			: nid switch
 		{
 			"-2IRUCO--PM" when !KernelRuntimeCompatExports.HostTscIsRdtsc => default,
 			"-2IRUCO--PM" when tscMultiplier == 0 =>
@@ -1786,7 +1790,10 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		}
 
 		code.CopyTo(new Span<byte>(memory, code.Length));
-		if (nid == "fgxnMeTNUtY")
+		if (frameClock)
+		{
+		}
+		else if (nid == "fgxnMeTNUtY")
 		{
 			*(nint*)((byte*)memory + 11) = _queryPerformanceCounterAddress;
 		}

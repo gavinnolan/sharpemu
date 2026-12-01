@@ -472,6 +472,19 @@ public sealed class Ps5PackageSource : IApp0Source
                 var caller = movie.Label.StartsWith("movies", StringComparison.Ordinal) ? "-" : ReadCaller();
                 Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"[MEDIA][INFO] Bink movie read #{reads}: {movie.Label} at=+0x{offset - movie.Start:X} bytes={bytes.Length} via {caller}"));
+                if (reads == 3 && !movie.Label.StartsWith("movies", StringComparison.Ordinal))
+                {
+                    // The third read is the frame index; what Bink's error text says after it tells whether the open failed there.
+                    var label = movie.Label;
+                    _ = Task.Run(async () =>
+                    {
+                        foreach (var delay in new[] { 1000, 4000, 15000 })
+                        {
+                            await Task.Delay(delay).ConfigureAwait(false);
+                            Console.Error.WriteLine($"[MEDIA][INFO] Bink error after the index of {label}: '{ReadBinkError()}'");
+                        }
+                    });
+                }
             }
 
             if ((reads & (reads - 1)) == 0 || completes)

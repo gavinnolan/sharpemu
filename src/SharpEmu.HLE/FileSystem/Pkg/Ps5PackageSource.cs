@@ -262,7 +262,7 @@ public sealed class Ps5PackageSource : IApp0Source
         if (node.Data is { } data)
         {
             data.AsSpan((int)offset, count).CopyTo(destination);
-            NoteBinkHeader(node, offset, destination[..count]);
+            NoteMovieRead(node, offset, destination[..count]);
             return count;
         }
 
@@ -300,7 +300,7 @@ public sealed class Ps5PackageSource : IApp0Source
             position += length;
         }
 
-        NoteBinkHeader(node, offset, destination[..count]);
+        NoteMovieRead(node, offset, destination[..count]);
         return count;
     }
 
@@ -321,6 +321,64 @@ public sealed class Ps5PackageSource : IApp0Source
         var line = string.Create(CultureInfo.InvariantCulture,
             $"[MEDIA][INFO] Bink movie read: {node.Name}+0x{offset:X} {width}x{height} frames={frames} fps={rate}/{scale} at {DateTime.Now:HH:mm:ss.f}");
         Console.Error.WriteLine(line);
+        // The header's second word is the file's size less 8: reads inside it after this one are the decoder streaming it.
+        var size = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[4..]) + 8UL;
+        var slot = (int)((uint)Interlocked.Increment(ref _trackedMovieCursor) % (uint)TrackedMovies.Length);
+        Volatile.Write(ref TrackedMovies[slot], new MovieReads(node, offset, offset + size, $"{node.Name}+0x{offset:X}"));
+    }
+
+    // A movie whose header was read, and what of it has been read since: whether (and how far) its decoder streams it.
+    private sealed class MovieReads(Node node, ulong start, ulong end, string label)
+    {
+        public readonly Node Node = node;
+        public readonly ulong Start = start;
+        public readonly ulong End = end;
+        public readonly string Label = label;
+        public readonly long Opened = Environment.TickCount64;
+        public long Reads;
+        public long Bytes;
+        public long Furthest;
+    }
+
+    private static readonly MovieReads?[] TrackedMovies = new MovieReads?[8];
+    private static int _trackedMovieCursor = -1;
+
+    // Notes a movie's header, then counts the reads inside each open movie, logging at 1, 2, 4, 8... reads and when the
+    // reads reach the end of the file: a movie that never shows either never streams past its header or stops part way.
+    private static void NoteMovieRead(Node node, ulong offset, ReadOnlySpan<byte> bytes)
+    {
+        NoteBinkHeader(node, offset, bytes);
+        if (Volatile.Read(ref _trackedMovieCursor) < 0)
+        {
+            return;
+        }
+
+        foreach (var movie in TrackedMovies)
+        {
+            if (movie is null || !ReferenceEquals(movie.Node, node) || offset < movie.Start || offset >= movie.End)
+            {
+                continue;
+            }
+
+            var reads = Interlocked.Increment(ref movie.Reads);
+            var total = Interlocked.Add(ref movie.Bytes, bytes.Length);
+            var reached = (long)Math.Min(offset + (ulong)bytes.Length, movie.End) - (long)movie.Start;
+            long furthest;
+            do
+            {
+                furthest = Volatile.Read(ref movie.Furthest);
+            }
+            while (reached > furthest && Interlocked.CompareExchange(ref movie.Furthest, reached, furthest) != furthest);
+
+            var size = (long)(movie.End - movie.Start);
+            var completes = reached >= size && furthest < size;
+            if ((reads & (reads - 1)) == 0 || completes)
+            {
+                Console.Error.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"[MEDIA][INFO] Bink movie data: {movie.Label} reads={reads} bytes={total} furthest={Math.Max(reached, furthest)}/{size} " +
+                    $"after {(Environment.TickCount64 - movie.Opened) / 1000.0:F1} s at {DateTime.Now:HH:mm:ss.f}"));
+            }
+        }
     }
 
     // Starts decoding the blocks after `index` (up to _readAhead of them, none past the logical

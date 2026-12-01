@@ -386,6 +386,41 @@ public sealed partial class GpuCommandInterpreter
         }
     }
 
+    private static long _trustedRegisterTables;
+
+    // A register table in GPU-dirty pages, read as the CPU wrote it unless the trust is off; one in TrustSampleInterval waits for
+    // the GPU and compares, and a real change ends the trust as for command buffers.
+    private bool TrustRegisterTable(ulong address, ulong size)
+    {
+        if (!TrustingCommandBuffers)
+        {
+            return false;
+        }
+
+        var count = Interlocked.Increment(ref _trustedRegisterTables);
+        if (count % TrustSampleInterval != 1)
+        {
+            return true;
+        }
+
+        var length = (int)Math.Min(size, 0x1000 - (address & 0xFFF));
+        var before = new byte[length];
+        var after = new byte[length];
+        var raw = _host.Memory.TryRead(address, before);
+        if (!_host.TryReadGuest(address, after) || !raw)
+        {
+            return false;
+        }
+
+        if (!before.AsSpan().SequenceEqual(after) && Interlocked.Exchange(ref _commandTrustRevoked, 1) == 0)
+        {
+            Console.Error.WriteLine(FormattableString.Invariant(
+                $"[GPU][WARN] A register table the GPU wrote was read as the CPU wrote it: address=0x{address:X} bytes={size} sampled={count}; command buffers wait for earlier GPU work again."));
+        }
+
+        return false;
+    }
+
     // Packets (headers, payloads, the words a scan reads) of a buffer other than the submitted one.
     private bool TryReadPacket(ulong address, Span<byte> destination)
     {

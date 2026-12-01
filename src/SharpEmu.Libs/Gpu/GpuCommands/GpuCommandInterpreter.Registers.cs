@@ -258,6 +258,13 @@ public sealed partial class GpuCommandInterpreter
         }
 
         var gpuWritten = !_submittedCommands.IsEmpty && _host.HasGpuWrittenCommandData(tableAddress, (ulong)count * entryBytes);
+        // Under SHARPEMU_DIAG_TRUST_COMMAND_BUFFERS a table the CPU wrote is read as it wrote it (one in 32 checked).
+        var trusted = gpuWritten && TrustRegisterTable(tableAddress, (ulong)count * entryBytes);
+        if (trusted)
+        {
+            gpuWritten = false;
+        }
+
         if (gpuWritten && _runs is { IsOpen: true } && CloseRunInHandler())
         {
             return;
@@ -283,7 +290,9 @@ public sealed partial class GpuCommandInterpreter
                 }
                 else if (!(gpuWritten
                     ? _host.TryReadGuest(blockAddress, tableBlock[..blockBytes])
-                    : TryReadCommand(blockAddress, tableBlock[..blockBytes])))
+                    : trusted
+                        ? _host.Memory.TryRead(blockAddress, tableBlock[..blockBytes])
+                        : TryReadCommand(blockAddress, tableBlock[..blockBytes])))
                 {
                     throw _host.Fatal($"The register table cannot be read: address=0x{blockAddress:X16} size={blockBytes}.");
                 }

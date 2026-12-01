@@ -30,9 +30,13 @@ internal sealed unsafe class SparseAddressTable
     private bool _pending, _incompleteSubmission;
     public GpuBuffer Buffer { get; }
 
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_DENSE_PAGE_TABLE=1): a dense 512 MB table instead, to tell whether GTA VI's device faults
+    // through addresses no entry ever held come from the sparse table's zero-block aliasing or bind timing.
+    private static readonly bool DenseRequested = Environment.GetEnvironmentVariable("SHARPEMU_DIAG_DENSE_PAGE_TABLE") == "1";
+
     internal static bool CanEnable(Vk vk, PhysicalDevice physical, uint family, PhysicalDeviceFeatures features)
     {
-        if (!features.SparseBinding || !features.SparseResidencyBuffer) return false;
+        if (DenseRequested || !features.SparseBinding || !features.SparseResidencyBuffer) return false;
         vk.GetPhysicalDeviceProperties(physical, out var properties);
         if (!properties.SparseProperties.ResidencyNonResidentStrict || properties.Limits.SparseAddressSpaceSize < Size) return false;
         uint count = 0;

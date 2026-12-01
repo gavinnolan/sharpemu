@@ -71,7 +71,39 @@ internal static unsafe partial class VulkanVideoPresenter
         // Graphics and compute resolvers can publish modules concurrently; pipeline workers read their metadata too.
         private readonly ConcurrentDictionary<ulong, ShaderModule> _shaderModules = new();
         private readonly ConcurrentDictionary<ulong, int> _shaderModuleSpirvBytes = new();
-        private readonly ConcurrentDictionary<ulong, byte[]> _rectangleStageCode = new();
+        // The SPIR-V of every vertex and pixel module, for the rare rectangle-list draw that needs a geometry-stage variant of it.
+        // Kept compressed: held for the whole session, plain it was a few hundred megabytes of managed heap in GTA VI.
+        private readonly ConcurrentDictionary<ulong, PackedStageCode> _rectangleStageCode = new();
+
+        private readonly record struct PackedStageCode(int Length, byte[] Packed)
+        {
+            public static PackedStageCode Pack(byte[] code)
+            {
+                var packed = new byte[System.IO.Compression.BrotliEncoder.GetMaxCompressedLength(code.Length)];
+                if (!System.IO.Compression.BrotliEncoder.TryCompress(code, packed, out var written, quality: 1, window: 22))
+                {
+                    return new PackedStageCode(-1, code);
+                }
+
+                return new PackedStageCode(code.Length, packed.AsSpan(0, written).ToArray());
+            }
+
+            public byte[] Unpack()
+            {
+                if (Length < 0)
+                {
+                    return Packed;
+                }
+
+                var code = new byte[Length];
+                if (!System.IO.Compression.BrotliDecoder.TryDecompress(Packed, code, out var written) || written != Length)
+                {
+                    throw new InvalidOperationException("A packed shader stage did not unpack to its recorded length.");
+                }
+
+                return code;
+            }
+        }
         private readonly ConcurrentDictionary<ulong, string> _shaderModuleCacheIdentities = new();
         private long _pipelineCreationMilliseconds;
         internal KhrPushDescriptor _pushDescriptorApi = null!;
@@ -759,7 +791,7 @@ internal static unsafe partial class VulkanVideoPresenter
             SetDebugName(ObjectType.ShaderModule, module.Handle, $"SharpEmu {stage} 0x{hash:X16}");
             _shaderModuleSpirvBytes[module.Handle] = payload.Length;
             if (stage is ShaderStage.Vertex or ShaderStage.Pixel)
-                _rectangleStageCode[module.Handle] = payload;
+                _rectangleStageCode[module.Handle] = PackedStageCode.Pack(payload);
             var identity = VulkanPipelineCacheStorage.CompiledShaderIdentity(payload);
             _shaderModuleCacheIdentities[module.Handle] = identity;
             if (stage == ShaderStage.Compute)
@@ -1546,8 +1578,8 @@ internal static unsafe partial class VulkanVideoPresenter
             {
                 if (expandRectangles)
                 {
-                    var geometryCode = RectangleGeometryShader.Create(_rectangleStageCode[vertexModule.Handle],
-                        pixelModule.Handle == 0 ? null : _rectangleStageCode[pixelModule.Handle], out var vertexCode, out var pixelCode);
+                    var geometryCode = RectangleGeometryShader.Create(_rectangleStageCode[vertexModule.Handle].Unpack(),
+                        pixelModule.Handle == 0 ? null : _rectangleStageCode[pixelModule.Handle].Unpack(), out var vertexCode, out var pixelCode);
                     rectangleModule = CreateShaderModule(geometryCode);
                     rectangleVertexModule = CreateShaderModule(vertexCode);
                     if (pixelCode is not null) rectanglePixelModule = CreateShaderModule(pixelCode);

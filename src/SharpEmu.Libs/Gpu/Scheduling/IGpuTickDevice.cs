@@ -27,6 +27,13 @@ public interface IGpuTickDevice : IGpuCommandBufferSource, IDisposable
 
     bool TryWaitTimeline(ulong tick, out string failure);
 
+    // Waits at most timeoutNanoseconds for the tick; reached says whether it completed. False only for a failed wait.
+    bool TryWaitTimeline(ulong tick, ulong timeoutNanoseconds, out bool reached, out string failure)
+    {
+        reached = TryWaitTimeline(tick, out failure);
+        return reached;
+    }
+
     IGpuCommandBufferSource CreateBufferSource();
     void ReleaseBufferSource(IGpuCommandBufferSource source) => throw new NotSupportedException();
 

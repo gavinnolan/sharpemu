@@ -661,7 +661,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 FlushBatchedGuestCommands();
             }
 
-            EnsureGuestSubmissionCapacity();
+            EnsureGuestSubmissionCapacity(atPreparationStart: true);
             EnsureBatchedGuestCommands();
             _preparation = (_sparePreparation ??= new RenderPreparation(this)).Open(_bufferCache.GetTransferRing(GpuBufferUsage.Stream, 0).RetainUpcomingAllocations());
             // An owner merged while the scope is open retires only after it closes: the scope's bindings may still name it.

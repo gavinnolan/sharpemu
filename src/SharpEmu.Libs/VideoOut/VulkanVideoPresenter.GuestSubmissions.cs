@@ -166,7 +166,9 @@ internal static unsafe partial class VulkanVideoPresenter
         private static readonly long CollectIntervalTicks = System.Diagnostics.Stopwatch.Frequency / 4000;
         private long _lastCollectTicks;
 
-        internal void EnsureGuestSubmissionCapacity(bool collectNow = false)
+        // atPreparationStart: called before a draw or dispatch opens its preparation, where queued mapping changes may run
+        // while the oldest submission is waited for.
+        internal void EnsureGuestSubmissionCapacity(bool collectNow = false, bool atPreparationStart = false)
         {
             using var profileScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.SubmissionCapacity);
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -179,7 +181,14 @@ internal static unsafe partial class VulkanVideoPresenter
             CollectCompletedGuestSubmissions(waitForOldest: false);
             if (_pendingGuestSubmissions.Count >= MaxInFlightGuestSubmissions)
             {
-                CollectCompletedGuestSubmissions(waitForOldest: true);
+                if (atPreparationStart)
+                {
+                    CollectOldestGuestSubmissionRunningMappingChanges();
+                }
+                else
+                {
+                    CollectCompletedGuestSubmissions(waitForOldest: true);
+                }
             }
         }
 
@@ -189,6 +198,20 @@ internal static unsafe partial class VulkanVideoPresenter
             {
                 CollectCompletedGuestSubmissions(waitForOldest: true);
             }
+        }
+
+        // Waits for the oldest submission while queued mapping changes run, then collects as CollectCompletedGuestSubmissions.
+        private void CollectOldestGuestSubmissionRunningMappingChanges()
+        {
+            if (_pendingGuestSubmissions.TryPeek(out var oldest))
+            {
+                using (RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.CompletedSubmissionCleanup))
+                {
+                    _scheduler.Wait(oldest.Tick, _relay.RunMappingChanges);
+                }
+            }
+
+            CollectCompletedGuestSubmissions(waitForOldest: false);
         }
 
         private void CollectCompletedGuestSubmissions(bool waitForOldest)

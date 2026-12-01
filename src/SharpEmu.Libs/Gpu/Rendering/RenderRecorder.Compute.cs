@@ -178,7 +178,8 @@ internal sealed partial class RenderRecorder
                 {
                     try
                     {
-                        completion.Wait(TimeSpan.FromTicks(remaining * TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
+                        Scheduling.GpuWorkerRelay.WaitRunningMappingChanges(completion,
+                            TimeSpan.FromTicks(remaining * TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
                     }
                     catch (AggregateException)
                     {

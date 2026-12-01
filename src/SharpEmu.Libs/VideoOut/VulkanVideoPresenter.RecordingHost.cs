@@ -150,11 +150,11 @@ internal static unsafe partial class VulkanVideoPresenter
 
         private ulong FlushBatchedGuestCommands() => _worker ? throw Serial("flush", resumable: true) : _presenter.FlushBatchedGuestCommands();
 
-        private void EnsureGuestSubmissionCapacity(bool collectNow = false)
+        private void EnsureGuestSubmissionCapacity(bool collectNow = false, bool atPreparationStart = false)
         {
             if (!_worker)
             {
-                _presenter.EnsureGuestSubmissionCapacity(collectNow);
+                _presenter.EnsureGuestSubmissionCapacity(collectNow, atPreparationStart);
             }
         }
 

@@ -1308,7 +1308,7 @@ internal static unsafe partial class VulkanVideoPresenter
             using var stall = HostCompileStall.Shared.Begin();
             try
             {
-                pending.Compile.Wait();
+                GpuWorkerRelay.WaitRunningMappingChanges(pending.Compile, Timeout.InfiniteTimeSpan);
             }
             catch (AggregateException)
             {
@@ -1331,7 +1331,7 @@ internal static unsafe partial class VulkanVideoPresenter
             using var stall = HostCompileStall.Shared.Begin();
             try
             {
-                return pending.Compile.Wait(timeout);
+                return GpuWorkerRelay.WaitRunningMappingChanges(pending.Compile, timeout);
             }
             catch (AggregateException)
             {

@@ -492,8 +492,18 @@ internal static class RenderPhaseProfile
 
         _lastTimestamp = now;
         _current = next;
+        if (_threadTicks is null)
+        {
+            Volatile.Write(ref _renderThreadPhase, (int)next);
+        }
+
         return previous;
     }
+
+    // The render thread's running phase, for another thread that waits on it (a relayed mapping change, say) to sample.
+    private static int _renderThreadPhase;
+
+    internal static Phase RenderThreadPhase => (Phase)Volatile.Read(ref _renderThreadPhase);
 
     /// <summary>Called once per presented frame; also drives the report.</summary>
     public static void RecordFrame()

@@ -171,6 +171,29 @@ internal sealed unsafe class VulkanTickDevice : IGpuTickDevice
         return result == Result.Success;
     }
 
+    public bool TryWaitTimeline(ulong tick, ulong timeoutNanoseconds, out bool reached, out string failure)
+    {
+        var semaphore = _timeline;
+        var waitInfo = new SemaphoreWaitInfo
+        {
+            SType = StructureType.SemaphoreWaitInfo,
+            SemaphoreCount = 1,
+            PSemaphores = &semaphore,
+            PValues = &tick,
+        };
+        Result result;
+        var waitStart = GpuWaitSiteProfile.Begin();
+        using (RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.GpuCompletionWait))
+        {
+            result = _vk.WaitSemaphores(_device, &waitInfo, timeoutNanoseconds);
+        }
+
+        GpuWaitSiteProfile.End(waitStart);
+        failure = result.ToString();
+        reached = result == Result.Success;
+        return result is Result.Success or Result.Timeout;
+    }
+
     public nint[] AllocateBuffers(int count) => _pool.AllocateBuffers(count);
 
     public void BeginBuffer(nint buffer) => _pool.BeginBuffer(buffer);

@@ -340,4 +340,47 @@ public sealed class GpuWorkerRelayTests : IDisposable
             Assert.Equal(call + 1, ran);
         }
     }
+
+    // A compile holds the worker inside a command item; a mapping change (an asset stream's remap) runs during that wait
+    // instead of after it, and only once although it stays queued for the between-items point too.
+    [Fact]
+    public void AMappingChangeRunsOnceWhileTheWorkerWaitsForACompile()
+    {
+        _worker.Start();
+        var relay = _worker.Relay;
+        var compile = new TaskCompletionSource();
+        var waiting = new ManualResetEventSlim();
+        var waited = new ManualResetEventSlim();
+        _worker.AddGuestWork(() =>
+        {
+            waiting.Set();
+            GpuWorkerRelay.WaitRunningMappingChanges(compile.Task, Timeout.InfiniteTimeSpan);
+            waited.Set();
+        });
+        Assert.True(waiting.Wait(5000));
+
+        var runs = 0;
+        var onWorker = false;
+        Assert.True(relay.TryRunMappingChange(() =>
+        {
+            runs++;
+            onWorker = relay.IsGpuQueueThread;
+        }));
+
+        Assert.Equal(1, runs);
+        Assert.True(onWorker);
+        Assert.False(waited.IsSet);
+        compile.SetResult();
+        Assert.True(waited.Wait(5000));
+        relay.RunOnGpuQueue(() => { });
+        Assert.Equal(1, runs);
+    }
+
+    [Fact]
+    public void AWaitOffTheWorkerIsAPlainWait()
+    {
+        var compile = Task.Delay(20);
+        Assert.True(GpuWorkerRelay.WaitRunningMappingChanges(compile, TimeSpan.FromSeconds(5)));
+        Assert.False(GpuWorkerRelay.WaitRunningMappingChanges(new TaskCompletionSource().Task, TimeSpan.FromMilliseconds(20)));
+    }
 }

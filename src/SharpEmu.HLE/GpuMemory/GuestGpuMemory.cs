@@ -24,6 +24,10 @@ public interface IGpuQueueRelay
     bool TryRunOnGpuQueue(Action work);
 
     bool TryRunAfterPendingWork(Action work) => TryRunOnGpuQueue(work);
+
+    // A change of the guest memory mappings: as TryRunAfterPendingWork, but the worker may run it while it waits for a
+    // compile instead of only between its command items.
+    bool TryRunMappingChange(Action work) => TryRunAfterPendingWork(work);
 }
 
 public sealed class GuestGpuMemory : IDisposable
@@ -557,8 +561,10 @@ public sealed class GuestGpuMemory : IDisposable
 
             if (attachment?.Gpu is { } gpu && !gpu.IsGpuQueueThread)
             {
-                if (gpu.TryRunAfterPendingWork(() => Unmap(attachment.Scheduler)))
+                var relayed = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (gpu.TryRunMappingChange(() => Unmap(attachment.Scheduler)))
                 {
+                    NoteSlowRelay("unmap", address, size, relayed);
                     return;
                 }
 
@@ -604,6 +610,26 @@ public sealed class GuestGpuMemory : IDisposable
         }
     }
 
+    // A mapping change from another thread (an AMPR queue's AMM work, say) waits for the GPU worker to reach it: while the
+    // worker waits for a pipeline compile the change, and the stream that issued it, waits too.
+    private static long _slowRelays;
+
+    private static void NoteSlowRelay(string kind, ulong address, ulong size, long started)
+    {
+        var waited = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        if (waited < TimeSpan.FromSeconds(1))
+        {
+            return;
+        }
+
+        var count = Interlocked.Increment(ref _slowRelays);
+        if (count <= 64 || (count & (count - 1)) == 0)
+        {
+            Console.Error.WriteLine(
+                $"[LOADER][WARN] {kind} waited {waited.TotalMilliseconds:F0} ms for the GPU worker: n={count} thread='{Thread.CurrentThread.Name}' address=0x{address:X} size=0x{size:X}");
+        }
+    }
+
     // Enter the GPU worker before the caller takes locks used by GPU memory reads.
     public void RunMappingChange(Action change)
     {
@@ -620,9 +646,10 @@ public sealed class GuestGpuMemory : IDisposable
             if (attachment?.Gpu is { } gpu && !gpu.IsGpuQueueThread)
             {
                 var dispatchStarted = GuestMemoryProfile.GetTimestamp();
+                var relayStarted = System.Diagnostics.Stopwatch.GetTimestamp();
                 long callbackStarted = 0;
                 long callbackFinished = 0;
-                var accepted = gpu.TryRunAfterPendingWork(() =>
+                var accepted = gpu.TryRunMappingChange(() =>
                 {
                     callbackStarted = GuestMemoryProfile.GetTimestamp();
                     ApplyChange(attachment.Scheduler);
@@ -631,6 +658,7 @@ public sealed class GuestGpuMemory : IDisposable
                 var callerResumed = GuestMemoryProfile.GetTimestamp();
                 if (accepted)
                 {
+                    NoteSlowRelay("mapping change", 0, 0, relayStarted);
                     GuestMemoryProfile.RecordInterval(GuestMemoryProfile.Operation.MappingRelayDispatch,
                         dispatchStarted, callbackStarted);
                     GuestMemoryProfile.RecordInterval(GuestMemoryProfile.Operation.MappingRelayCallback,

@@ -986,7 +986,8 @@ internal static unsafe partial class VulkanVideoPresenter
                 return;
             }
 
-            _scheduler.Wait(_frameTimelines[slot]);
+            // The top of the frame holds no command item: a mapping change waiting for this worker runs meanwhile.
+            _scheduler.Wait(_frameTimelines[slot], _relay.RunMappingChanges);
             _frameInFlight[slot] = false;
             if (_frameTimelines[slot] > _completedTimeline)
             {

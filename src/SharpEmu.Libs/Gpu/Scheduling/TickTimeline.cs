@@ -57,4 +57,20 @@ public sealed class TickTimeline
 
         RefreshCompletedTick();
     }
+
+    // Waits as Wait does, running whileWaiting first and then every couple of milliseconds until the tick completes.
+    public void Wait(ulong tick, Action whileWaiting)
+    {
+        RefreshCompletedTick();
+        while (!IsTickComplete(tick))
+        {
+            whileWaiting();
+            if (!_device.TryWaitTimeline(tick, 2_000_000, out _, out var failure))
+            {
+                throw SubmissionScheduler.Fatal($"vkWaitSemaphores failed: {failure}, tick={tick}");
+            }
+
+            RefreshCompletedTick();
+        }
+    }
 }

@@ -528,6 +528,34 @@ public sealed class SubmissionScheduler : IGpuTickScheduler, IDisposable
         }
     }
 
+    // As Wait, running whileWaiting every couple of milliseconds until the tick completes: the GPU worker runs queued
+    // mapping changes there, so an asset stream's remap does not wait out the whole GPU wait.
+    public void Wait(ulong tick, Action whileWaiting)
+    {
+        if (tick > CurrentTick)
+        {
+            throw Fatal($"Cannot wait for a tick that has not been issued: {tick} > {CurrentTick}.");
+        }
+
+        if (tick == CurrentTick)
+        {
+            RequireActiveScheduler();
+            var submitted = Submit();
+            if (submitted != tick)
+            {
+                throw Fatal($"The submitted tick {submitted} does not match the requested tick {tick}.");
+            }
+
+            _timeline.Wait(tick, whileWaiting);
+            BeginNextCommandBuffer();
+        }
+        else
+        {
+            EnsureSubmitted(tick);
+            _timeline.Wait(tick, whileWaiting);
+        }
+    }
+
     public void RunCompletedOperations()
     {
         _timeline.RefreshCompletedTick();

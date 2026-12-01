@@ -7587,6 +7587,13 @@ public static partial class KernelMemoryCompatExports
 
     private static void NoteMissingAprPath(string guestPath, string hostPath)
     {
+        // GTA VI looks for a loose copy of every map archive under /app0/./data/levels/ before it reads the packed one; those
+        // misses are expected and would fill the budget before anything the title really needs is missed.
+        if (guestPath.Contains("/levels/", StringComparison.Ordinal) && guestPath.Contains("/map/", StringComparison.Ordinal))
+        {
+            return;
+        }
+
         if (MissingAprPaths.Count < 200 && MissingAprPaths.TryAdd(guestPath, 0))
         {
             Console.Error.WriteLine($"[LOADER][WARN] The asynchronous reader asked for a missing file: guest='{guestPath}' host='{hostPath}'.");

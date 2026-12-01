@@ -2381,8 +2381,8 @@ public static partial class Gen5ShaderTranslator
             words.Length > MinimumEncodingDwords(encoding)
             ? words[^1]
             : (uint?)null;
-        IReadOnlyList<Gen5Operand> sources = [];
-        IReadOnlyList<Gen5Operand> destinations = [];
+        Gen5Operand[] sources = [];
+        Gen5Operand[] destinations = [];
         Gen5InstructionControl? control = null;
 
         switch (encoding)
@@ -3158,7 +3158,7 @@ public static partial class Gen5ShaderTranslator
                     }
 
                     raySources.Add(Gen5Operand.Scalar(scalarResource));
-                    sources = raySources;
+                    sources = [.. raySources];
                     destinations = Enumerable
                         .Range((int)vectorData, (int)Gen5RayIntersectControl.ResultDwords)
                         .Select(index => Gen5Operand.Vector((uint)index))
@@ -3175,7 +3175,7 @@ public static partial class Gen5ShaderTranslator
 
                 imageSources.Add(Gen5Operand.Scalar(scalarResource));
                 imageSources.Add(Gen5Operand.Scalar(scalarSampler));
-                sources = imageSources;
+                sources = [.. imageSources];
                 destinations = opcode.StartsWith("ImageStore", StringComparison.Ordinal)
                     ? []
                     : opcode is "ImageBvhIntersectRay" or "ImageBvh64IntersectRay"

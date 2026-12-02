@@ -427,7 +427,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
         private string ShaderPrewarmStamp(IGuestGpuBackend compiler)
         {
-            var stamp = BuildShaderPrewarmStamp(compiler.GetType(), DriverCacheSignature());
+            var stamp = BuildShaderPrewarmStamp(compiler.GetType(), DriverDeviceSignature());
             var frontends = Agc.AgcExports.ShaderFrontendStamp();
             return frontends.Length == 0 ? stamp : $"{stamp}|frontends-v1|{frontends}";
         }

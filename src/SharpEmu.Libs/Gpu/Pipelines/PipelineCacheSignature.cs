@@ -17,7 +17,13 @@ public static class PipelineCacheSignature
         typeof(PipelineCacheSignature).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ??
         typeof(PipelineCacheSignature).Assembly.GetName().Version?.ToString() ?? "unknown";
 
-    public static string Build(uint vendorId, uint deviceId, uint driverVersion, ReadOnlySpan<byte> pipelineCacheUuid)
+    public static string Build(uint vendorId, uint deviceId, uint driverVersion, ReadOnlySpan<byte> pipelineCacheUuid) =>
+        $"SharpEmuPC1:{BuildVersion}:{BuildDevice(vendorId, deviceId, driverVersion, pipelineCacheUuid)}\n";
+
+    // The device and driver part alone. Stamps that already name the builds of the code they depend on (the translation
+    // cache's folder, the shader prewarm) take this: the build version would repeat those builds, and it would also undo
+    // SHARPEMU_DIAG_TRANSLATION_BUILDS, which pins them, so every commit would miss every translation.
+    public static string BuildDevice(uint vendorId, uint deviceId, uint driverVersion, ReadOnlySpan<byte> pipelineCacheUuid)
     {
         var uuid = new StringBuilder(UuidSize * 2);
         for (var index = 0; index < UuidSize && index < pipelineCacheUuid.Length; index++)
@@ -25,7 +31,7 @@ public static class PipelineCacheSignature
             uuid.Append(pipelineCacheUuid[index].ToString("x2"));
         }
 
-        return $"SharpEmuPC1:{BuildVersion}:{vendorId:x8}:{deviceId:x8}:{driverVersion:x8}:{uuid}\n";
+        return $"{vendorId:x8}:{deviceId:x8}:{driverVersion:x8}:{uuid}";
     }
 
     // The signature line, the payload hash and the payload.

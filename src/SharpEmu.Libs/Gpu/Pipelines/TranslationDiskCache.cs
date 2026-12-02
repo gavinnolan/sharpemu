@@ -114,6 +114,10 @@ internal static class TranslationDiskCache
         _stamp = stamp;
         _countedBytes = -1;
         _folder = folder is null || stamp is null || !Enabled ? null : UseBuildFolder(folder, stamp);
+        // The folder is named by the builds and this stamp: a session that misses every entry of the last one names the part
+        // that changed here.
+        if (_folder is not null)
+            Console.Error.WriteLine($"[GPU][INFO] Translation cache folder={Path.GetFileName(_folder)} builds={string.Join(',', Builds)} stamp={stamp}");
     }
 
     internal static string? Folder => _folder;

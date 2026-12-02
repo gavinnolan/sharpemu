@@ -25,6 +25,16 @@ public sealed class PipelineCacheSignatureTests
     }
 
     [Fact]
+    public void BuildDevice_LeavesOutTheBuild()
+    {
+        var device = PipelineCacheSignature.BuildDevice(0x1002, 0x73BF, 0x00401000, Uuid);
+
+        Assert.Equal($"00001002:000073bf:00401000:{Convert.ToHexString(Uuid).ToLowerInvariant()}", device);
+        Assert.DoesNotContain(PipelineCacheSignature.BuildVersion, device);
+        Assert.Equal($"SharpEmuPC1:{PipelineCacheSignature.BuildVersion}:{device}\n", Signature());
+    }
+
+    [Fact]
     public void ValidFile_Loads()
     {
         var payload = Encoding.ASCII.GetBytes("driver cache bytes");

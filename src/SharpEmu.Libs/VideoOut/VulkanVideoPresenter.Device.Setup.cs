@@ -121,7 +121,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 Environment.GetEnvironmentVariable("SHARPEMU_VK_PIPELINE_CACHE_PATH"));
             SharpEmu.ShaderCompiler.Resources.ShaderAnalysisCache.UseGameFolder(gameCache + ".analysis");
             TranslationDiskCache.UseGameFolder(gameCache + ".translations",
-                BuildShaderPrewarmStamp(typeof(SharpEmu.Libs.Gpu.Vulkan.VulkanGuestGpuBackend), DriverCacheSignature()));
+                BuildShaderPrewarmStamp(typeof(SharpEmu.Libs.Gpu.Vulkan.VulkanGuestGpuBackend), DriverDeviceSignature()));
             if (_supportsPipelineBinaries)
             {
                 InitializePipelineBinaries(VulkanPipelineCacheStorage.ResolvePath(
@@ -2002,7 +2002,12 @@ internal static unsafe partial class VulkanVideoPresenter
         }
 
         // The build and device the saved cache belongs to; a different one invalidates the file.
-        private string DriverCacheSignature()
+        private string DriverCacheSignature() => DriverSignature(withBuild: true);
+
+        // The device and driver alone, for the translation and prewarm stamps (PipelineCacheSignature.BuildDevice).
+        private string DriverDeviceSignature() => DriverSignature(withBuild: false);
+
+        private string DriverSignature(bool withBuild)
         {
             _vk.GetPhysicalDeviceProperties(_physicalDevice, out var properties);
             var uuid = new byte[PipelineCacheSignature.UuidSize];
@@ -2011,7 +2016,9 @@ internal static unsafe partial class VulkanVideoPresenter
                 uuid[index] = properties.PipelineCacheUuid[index];
             }
 
-            return PipelineCacheSignature.Build(properties.VendorID, properties.DeviceID, properties.DriverVersion, uuid);
+            return withBuild
+                ? PipelineCacheSignature.Build(properties.VendorID, properties.DeviceID, properties.DriverVersion, uuid)
+                : PipelineCacheSignature.BuildDevice(properties.VendorID, properties.DeviceID, properties.DriverVersion, uuid);
         }
 
         private Result TryCreatePipelineCache(byte[] initialData, out PipelineCache pipelineCache)

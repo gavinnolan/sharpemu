@@ -118,7 +118,7 @@ internal static unsafe class GtaMovieCommandWatch
                 }
             }
 
-            MovieWorkPending = Array.IndexOf(StoryPosted, true) >= 0;
+            var preparing = false;
             var playing = 0;
             foreach (var movie in movies)
             {
@@ -127,8 +127,16 @@ internal static unsafe class GtaMovieCommandWatch
                 {
                     playing++;
                 }
+
+                // A card the worker took but has not finished opening (7 requested, 8 to open, 9 opened, 10 buffers): the open
+                // can take minutes behind the worker's other jobs (gt199's intro_mgfx_sequence_05: 2.5 min in state 8).
+                if (movie.State is >= 7 and <= 10 && movie.Path.StartsWith("story", StringComparison.Ordinal))
+                {
+                    preparing = true;
+                }
             }
 
+            MovieWorkPending = preparing || Array.IndexOf(StoryPosted, true) >= 0;
             if (playing != StoryMoviesPlaying)
             {
                 StoryMoviesPlaying = playing;

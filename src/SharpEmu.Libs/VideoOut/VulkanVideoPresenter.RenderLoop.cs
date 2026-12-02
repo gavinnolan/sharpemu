@@ -175,6 +175,27 @@ internal static unsafe partial class VulkanVideoPresenter
             Diagnostics.BindingTrace.CurrentFrame++;
             if (!_deviceLost && Diagnostics.BindingTrace.HasPendingDumps)
                 Diagnostics.BindingTrace.TakeDumps(_bufferCache.TrySynchronizeCpuRead, _guestBacking, Diagnostics.BindingTrace.CurrentFrame);
+            if (!_deviceLost && Diagnostics.ImageShapeClear.Enabled && Diagnostics.ImageShapeClear.TakeFlip())
+            {
+                foreach (var (address, size) in _imageCache.ImagesOfShape(Diagnostics.ImageShapeClear.Width, Diagnostics.ImageShapeClear.Height, Diagnostics.ImageShapeClear.Format))
+                {
+                    if (_scheduler.Current.IsInvalid) break;
+                    var cleared = _imageCache.TryClearImageFromBuffer(address, size, 0);
+                    if (!cleared)
+                    {
+                        // Several images alias these bytes (a histogram is usually accumulated through a uint alias):
+                        // zero the guest bytes as a CPU write, so every alias reloads them.
+                        var described = Diagnostics.ImageShapeClear.ShouldDescribe ? _imageCache.DescribeImagesAt(address, size) : "";
+                        SharpEmu.HLE.GpuMemory.GuestGpuMemoryHook.MarkCpuWrite(address, size);
+                        var written = _guestBacking.TryWriteBacking(address, new byte[size]);
+                        SharpEmu.HLE.GpuMemory.GuestGpuMemoryHook.MarkCpuWriteLanded(address, size);
+                        Diagnostics.ImageShapeClear.NoteZeroed(address, written, described);
+                    }
+
+                    Diagnostics.ImageShapeClear.Note(address, cleared);
+                }
+            }
+
             if (!_deviceLost && Diagnostics.SmallWriteTrace.Enabled)
                 Diagnostics.SmallWriteTrace.Take(_imageCache.PublishImagesUnderRead, _bufferCache.TrySynchronizeCpuRead, _guestBacking, 0);
             var renderWorkDeadline = _renderWorkBudgetTicks > 0

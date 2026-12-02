@@ -2648,6 +2648,8 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
                 }
 
                 _storeDiff.NoteDownloaded(copies[index].Address, bytes);
+                // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_CPU_READBACKS also logs small readbacks the CPU consumes without a fault.
+                if (Diagnostics.ReadbackPublishTrace.Enabled) Diagnostics.ReadbackPublishTrace.Note(copies[index].Address, bytes, pending.Eager);
             });
             for (var index = 0; index < copies.Count; index++)
             {

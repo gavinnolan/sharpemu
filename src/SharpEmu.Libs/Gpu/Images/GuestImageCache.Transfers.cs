@@ -1018,7 +1018,38 @@ public sealed unsafe partial class GuestImageCache
         return true;
     }
 
-    // Clears the one image that owns exactly this range; false when no single owner or clear value fits.
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_CLEAR_IMAGE_SHAPE): the color images of one extent and guest format, as (address, size).
+    public List<(ulong Address, ulong Size)> ImagesOfShape(uint width, uint height, string format)
+    {
+        var found = new List<(ulong, ulong)>();
+        using var held = _lock.Hold();
+        _slots.ForEach((_, image) =>
+        {
+            if (image.Backing.Exists && !image.DepthOwner.IsValid && !image.Description.IsDepth &&
+                image.Description.Extent.Width == width && image.Description.Extent.Height == height &&
+                image.Description.GuestFormat.ToString() == format)
+            {
+                found.Add((image.Description.Data.Address, image.Description.Data.Size));
+            }
+        });
+        return found;
+    }
+
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_CLEAR_IMAGE_SHAPE): every cached image over [address, address + size), for the log.
+    public string DescribeImagesAt(ulong address, ulong size)
+    {
+        var text = new System.Text.StringBuilder();
+        using var held = _lock.Hold();
+        foreach (var imageIdentifier in FindImagesInRange(address, size, pageOverlap: false, includeParked: true))
+        {
+            if (_slots.TryGet(imageIdentifier) is not { } image) continue;
+            text.Append(System.Globalization.CultureInfo.InvariantCulture,
+                $" [0x{image.Description.Data.Address:X}+0x{image.Description.Data.Size:X} {image.Description.Extent.Width}x{image.Description.Extent.Height} {image.Description.GuestFormat}/{image.Description.PixelFormat} levels={image.Description.Resources.Levels} gpu={image.IsGpuModified} depthOwner={image.DepthOwner.IsValid}]");
+        }
+
+        return text.ToString();
+    }
+
     // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_CLEAR_ON_SKIP): the guest size of a color image that starts at address, if the cache holds one.
     public ulong? ImageSizeAt(ulong address)
     {
@@ -1036,6 +1067,7 @@ public sealed unsafe partial class GuestImageCache
         return null;
     }
 
+    // Clears the one image that owns exactly this range; false when no single owner or clear value fits.
     public bool TryClearImageFromBuffer(ulong address, ulong size, uint packedClear)
     {
         if (SubmissionScheduler.ReadOnlyThread)

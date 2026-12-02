@@ -27,10 +27,20 @@ public static partial class DispatchBufferFootprint
 
         var instructions = program.Instructions.ToDictionary(instruction => instruction.Pc);
         var steps = 0;
+        // The states of one group are recycled when the group ends (State.Rent/RecycleLive): the proof worker copied a
+        // fresh 3 KB state at every branch of every group, 1.3 GB per 45 s in GTA VI's cutscenes, and the collections it
+        // caused stopped the render thread for a fifth of its time.
+        var pending = new Stack<State>();
+        var visited = new HashSet<State>();
         for (uint group = 0; group < dispatch.GroupsX; group++)
+        try
         {
+            pending.Clear();
+            visited.Clear();
             var groupSteps = 0;
-            var initial = new State(program.Instructions[0].Pc) { FullHigh = dispatch.WaveSize == 64 ? uint.MaxValue : 0 };
+            var initial = State.Rent();
+            initial.Reset(program.Instructions[0].Pc);
+            initial.FullHigh = dispatch.WaveSize == 64 ? uint.MaxValue : 0;
             for (var index = 0; index < userData.Count; index++) initial.S[userDataBase + index] = Word.Of(userData[index]);
             void SystemRegister(uint? register, uint value)
             {
@@ -42,8 +52,6 @@ public static partial class DispatchBufferFootprint
             initial.S[126] = Word.Of(uint.MaxValue);
             initial.S[127] = Word.Of(dispatch.WaveSize == 64 ? uint.MaxValue : 0);
             initial.V[0] = new(0, dispatch.ThreadsX - 1);
-            var pending = new Stack<State>();
-            var visited = new HashSet<State>();
             void Queue(State state)
             {
                 if (visited.Add(state)) pending.Push(state.Copy());
@@ -119,6 +127,12 @@ public static partial class DispatchBufferFootprint
                     state.Pc = next;
                 }
             }
+        }
+        finally
+        {
+            pending.Clear();
+            visited.Clear();
+            State.RecycleLive();
         }
         // A selected access can be unreachable for these inputs; its empty span needs no residency.
         return true;
@@ -348,9 +362,49 @@ public static partial class DispatchBufferFootprint
             S[126].Exact && S[126].Min == uint.MaxValue && S[127].Exact && S[127].Min == FullHigh ? 1 : 2;
         public State Copy()
         {
-            var copy = (State)MemberwiseClone();
-            copy.S = (Word[])S.Clone(); copy.V = (Word[])V.Clone();
+            var copy = Rent();
+            copy.Pc = Pc;
+            Array.Copy(S, copy.S, S.Length);
+            Array.Copy(V, copy.V, V.Length);
+            copy.Scc = Scc;
+            copy.FullHigh = FullHigh;
             return copy;
+        }
+
+        public void Reset(uint pc)
+        {
+            Pc = pc;
+            Array.Fill(S, Word.Unknown);
+            Array.Fill(V, Word.Unknown);
+            Scc = new(0, 1);
+            FullHigh = 0;
+        }
+
+        // Every state handed out on this thread since the last RecycleLive; the caller returns them all at once when the
+        // group that used them ends, so no state is reused while a pending stack or the visited set still holds it.
+        [ThreadStatic] private static Stack<State>? _free;
+        [ThreadStatic] private static List<State>? _live;
+        private const int MaxFree = 1024;
+
+        public static State Rent()
+        {
+            var free = _free ??= new Stack<State>();
+            var state = free.Count > 0 ? free.Pop() : new State(0);
+            (_live ??= new List<State>()).Add(state);
+            return state;
+        }
+
+        public static void RecycleLive()
+        {
+            if (_live is not { } live) return;
+            var free = _free ??= new Stack<State>();
+            foreach (var state in live)
+            {
+                if (free.Count >= MaxFree) break;
+                free.Push(state);
+            }
+
+            live.Clear();
         }
         public Word Read(Gen5Operand operand) => operand.Kind switch
         {

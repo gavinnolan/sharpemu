@@ -91,6 +91,7 @@ internal sealed class PresenterUnderTest : IDisposable
             "_pipelineEntries", "_shaderModules", "_shaderModuleSpirvBytes", "_rectangleStageCode",
             "_sharedPipelineBinaries", "_pipelineBuilds", "_pendingGraphicsPipelines", "_graphicsLibraries", "_graphicsLibraryLock",
             "_graphicsLibraryCompiles", "_earlyPixelLibraryTasks", "_pendingComputePipelines", "_prewarmedComputePipelines",
+            "TextureResources",
         })
         {
             var field = PresenterType.GetField(name, InstanceMembers)!;

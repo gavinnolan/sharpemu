@@ -530,9 +530,27 @@ internal sealed partial class RenderRecorder : IResolvedCommandSink
         }
     }
 
+    // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_SKIP_PIXEL_HASH=<hash,...> drops every draw whose pixel program is listed, to find the
+    // pass that washes GTA VI's defocused cutscene close-ups out to white.
+    private static readonly HashSet<ulong> DiagSkipPixelHashes =
+        (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_SKIP_PIXEL_HASH") ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(text => Convert.ToUInt64(text.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? text[2..] : text, 16))
+            .ToHashSet();
+    private static long _diagSkippedDraws;
+
     private void RecordDrawCommands(ResolvedDraw record, ref DrawState state, bool inPlace, out bool issuedRun)
     {
         issuedRun = false;
+        if (DiagSkipPixelHashes.Count != 0 && state.Programs.PixelInput.Stage.Program?.Hash is { } pixelHash &&
+            DiagSkipPixelHashes.Contains(pixelHash))
+        {
+            var skipped = Interlocked.Increment(ref _diagSkippedDraws);
+            if ((skipped & (skipped - 1)) == 0)
+                Console.Error.WriteLine($"[GPU][WARN] DIAG skipped draw pixel=0x{pixelHash:X16} count={skipped} {DateTime.Now:HH:mm:ss}");
+            return;
+        }
+
         using var profileScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.DrawResourcePreparation);
         var submitId = record.SubmitId;
         ref readonly var draw = ref record.Draw;

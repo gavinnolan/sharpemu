@@ -109,6 +109,8 @@ public sealed class GuestGpuMemory : IDisposable
         else
         {
             handled = buffers?.DownloadToCpu(address, faultSize) ?? false;
+            if (handled && CpuReadbackTrace.Enabled && AddressSpace is IGuestBackedSpace traced)
+                CpuReadbackTrace.Note(traced, address);
         }
 
         if (!handled && kind == FaultKind.Write && TryRetryReleasedWrite(address, faultSize))
@@ -730,5 +732,46 @@ public sealed class GuestGpuMemory : IDisposable
         _pages.Dispose();
         _spansLock.Dispose();
         Volatile.Write(ref _spanSnapshot, null);
+    }
+}
+
+// LOCAL DIAGNOSTIC: SHARPEMU_DIAG_CPU_READBACKS=1 logs the guest CPU's reads of GPU-written memory (a read fault that needed
+// a download): the 64-byte line it read and its dwords, the first times and whenever they change. GTA VI's cutscene exposure
+// climbs until close-ups wash out white; if the game reads its scene luminance back on the CPU, the readback shows up here.
+internal static class CpuReadbackTrace
+{
+    public static readonly bool Enabled = Environment.GetEnvironmentVariable("SHARPEMU_DIAG_CPU_READBACKS") == "1";
+    private static readonly Dictionary<ulong, (int Count, ulong Digest)> Lines = new();
+    private static int _logged;
+
+    public static void Note(IGuestBackedSpace backing, ulong address)
+    {
+        var line = address & ~63UL;
+        Span<byte> bytes = stackalloc byte[64];
+        if (!backing.TryReadBacking(line, bytes)) return;
+        var digest = 14695981039346656037UL;
+        foreach (var value in bytes) digest = (digest ^ value) * 1099511628211UL;
+        lock (Lines)
+        {
+            var known = Lines.TryGetValue(line, out var entry);
+            if (Lines.Count > 200000) Lines.Clear();
+            Lines[line] = (entry.Count + 1, digest);
+            if ((known && entry.Digest == digest && entry.Count >= 2) || _logged >= 20000) return;
+            _logged++;
+        }
+
+        var text = new System.Text.StringBuilder();
+        for (var offset = 0; offset < 64; offset += 4)
+        {
+            var bits = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes[offset..]);
+            var value = BitConverter.UInt32BitsToSingle(bits);
+            if (offset > 0) text.Append(',');
+            text.Append(bits == 0 ? "0" : float.IsFinite(value) && Math.Abs(value) is >= 1e-6f and <= 1e7f
+                ? value.ToString("G5", System.Globalization.CultureInfo.InvariantCulture)
+                : "x" + bits.ToString("X8", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        Console.Error.WriteLine(FormattableString.Invariant(
+            $"[PERF][CPU_READBACK] {DateTime.Now:HH:mm:ss.f} addr=0x{address:X} line=0x{line:X} thread='{Thread.CurrentThread.Name}' v={text}"));
     }
 }

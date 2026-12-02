@@ -151,7 +151,7 @@ internal static class TranslationDiskCache
     // translation, and changing one (a skipped fault address, say) would otherwise miss every entry of the game. A method,
     // not an array field: the Variables initializer, which runs first, already asks IgnoredVariable.
     private static bool RuntimeOnlyVariable(string upper) => upper is
-        "SHARPEMU_DIAG_SKIP_FAULT_RIP" or "SHARPEMU_DIAG_SKIP_COMPUTE_HASH" or "SHARPEMU_IGNORE_INT41" or
+        "SHARPEMU_DIAG_SKIP_FAULT_RIP" or "SHARPEMU_DIAG_SKIP_COMPUTE_HASH" or "SHARPEMU_DIAG_SKIP_PIXEL_HASH" or "SHARPEMU_IGNORE_INT41" or
         "SHARPEMU_GPU_CHECKPOINTS" or "SHARPEMU_DEVICE_FAULT_REPORT" or "SHARPEMU_LINKED_COMPILE_MARGIN_GB" or
         "SHARPEMU_SHADER_PREWARM_WAIT" or "SHARPEMU_STRICT_COMPUTE" or "SHARPEMU_SKIP_RT" or "SHARPEMU_DIAG_COMPUTE_WAIT" or
         "SHARPEMU_DIAG_GRAPHICS_WAIT" or "SHARPEMU_PIPELINE_WAIT_SECONDS" or
@@ -163,7 +163,7 @@ internal static class TranslationDiskCache
         // Keyed per program below: only the programs it lists translate differently.
         "SHARPEMU_DIAG_LOOP_STEPS" or "SHARPEMU_DIAG_WAVE64_EMULATED_HASH" or "SHARPEMU_DIAG_INDEXED_VGPR_HASH" or "SHARPEMU_DIAG_STORE_DATA" or
         // Binding traces and frame captures never reach a translation either.
-        "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_DIAG_SMALL_WRITES" or "SHARPEMU_DIAG_CLEAR_ON_SKIP" or "SHARPEMU_STDERR_SYNC" or "SHARPEMU_MAX_INFLIGHT_SUBMISSIONS" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
+        "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_DIAG_SMALL_WRITES" or "SHARPEMU_DIAG_CPU_READBACKS" or "SHARPEMU_DIAG_CLEAR_ON_SKIP" or "SHARPEMU_STDERR_SYNC" or "SHARPEMU_MAX_INFLIGHT_SUBMISSIONS" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
         "SHARPEMU_RENDERDOC_CAPTURE_TIMEOUT_SECONDS" or "SHARPEMU_RENDERDOC_WAIT" or
         // Stands in for the builds above.
         "SHARPEMU_DIAG_TRANSLATION_BUILDS";

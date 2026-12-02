@@ -1960,6 +1960,17 @@ internal static unsafe partial class VulkanVideoPresenter
             return _imageCache.ClearMetadata(address);
         }
 
+        public bool TryClearImageAt(ulong address, uint packedClear)
+        {
+            if (_worker || _imageCache.ImageSizeAt(address) is not { } size)
+            {
+                return false;
+            }
+
+            EnsureBatchedGuestCommands();
+            return _imageCache.TryClearImageFromBuffer(address, size, packedClear);
+        }
+
         public bool TryClearImageFromBuffer(ulong address, ulong size, uint packedClear)
         {
             if (_worker)

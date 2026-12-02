@@ -1019,6 +1019,23 @@ public sealed unsafe partial class GuestImageCache
     }
 
     // Clears the one image that owns exactly this range; false when no single owner or clear value fits.
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_CLEAR_ON_SKIP): the guest size of a color image that starts at address, if the cache holds one.
+    public ulong? ImageSizeAt(ulong address)
+    {
+        if (!IsValidRange(address, 1)) return null;
+        using var held = _lock.Hold();
+        foreach (var imageIdentifier in FindImagesInRange(address, 1, pageOverlap: false, includeParked: true))
+        {
+            if (_slots.TryGet(imageIdentifier) is { } image && !image.DepthOwner.IsValid && !image.Description.IsDepth &&
+                image.Description.Data.Address == address && image.Backing.Exists)
+            {
+                return image.Description.Data.Size;
+            }
+        }
+
+        return null;
+    }
+
     public bool TryClearImageFromBuffer(ulong address, ulong size, uint packedClear)
     {
         if (SubmissionScheduler.ReadOnlyThread)

@@ -231,6 +231,11 @@ internal static partial class Program
             EnsureCliConsole();
         }
         UseUtf8ConsoleOutput();
+        if (isMitigatedChild && Console.IsErrorRedirected && Environment.GetEnvironmentVariable("SHARPEMU_STDERR_SYNC") != "1")
+        {
+            Console.SetError(new BackgroundFlushWriter(Console.OpenStandardError()));
+        }
+
         if (isMitigatedChild && _preparedLaunch?.LogFile is { Length: > 0 } earlyLogFilePath)
         {
             TryEnableConsoleFileMirror(earlyLogFilePath);

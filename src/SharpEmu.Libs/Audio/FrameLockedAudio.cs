@@ -31,6 +31,13 @@ internal static class FrameLockedAudio
         DuringMovieSeconds > 0 &&
         (HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 || HLE.FileSystem.Pkg.GtaMovieCommandWatch.MovieWorkPending);
 
+    // A card is decoding: the guest clock (GuestFrameClock) steps one movie frame per flip too. A card that is only queued
+    // or opening holds the audio (the cutscene follows the played audio position) but not the clock: gt205 queued card 01
+    // behind the worker's frame-buffer jobs during the loading screen, and a held clock (one flip per 15 s or more there)
+    // kept the loading screen up for 20+ minutes.
+    public static bool MovieDecoding =>
+        DuringMovieSeconds > 0 && HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0;
+
     private static double CurrentPerFlip =>
         DuringMovieSeconds > 0 &&
         (HLE.FileSystem.Pkg.GtaMovieCommandWatch.StoryMoviesPlaying > 0 || HLE.FileSystem.Pkg.GtaMovieCommandWatch.MovieWorkPending)

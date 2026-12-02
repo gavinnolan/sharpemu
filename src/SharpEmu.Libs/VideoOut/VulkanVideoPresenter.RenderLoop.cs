@@ -175,6 +175,8 @@ internal static unsafe partial class VulkanVideoPresenter
             Diagnostics.BindingTrace.CurrentFrame++;
             if (!_deviceLost && Diagnostics.BindingTrace.HasPendingDumps)
                 Diagnostics.BindingTrace.TakeDumps(_bufferCache.TrySynchronizeCpuRead, _guestBacking, Diagnostics.BindingTrace.CurrentFrame);
+            if (!_deviceLost && Diagnostics.SmallWriteTrace.Enabled)
+                Diagnostics.SmallWriteTrace.Take(_imageCache.PublishImagesUnderRead, _bufferCache.TrySynchronizeCpuRead, _guestBacking, 0);
             var renderWorkDeadline = _renderWorkBudgetTicks > 0
                 ? System.Diagnostics.Stopwatch.GetTimestamp() + _renderWorkBudgetTicks
                 : long.MaxValue;

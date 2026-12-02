@@ -1814,6 +1814,7 @@ internal static unsafe partial class VulkanVideoPresenter
             if (Diagnostics.BindingTrace.Selects(program.Hash))
                 Diagnostics.BindingTrace.Record(_guestBacking, slot, address, size, resource.Written,
                     _worker ? "worker" : _bufferCache.HasGpuDirtyBytes(address, size) ? "yes" : "no");
+            if (resource.Written && Diagnostics.SmallWriteTrace.Enabled) Diagnostics.SmallWriteTrace.Record(address, size, program.Hash, slot);
             var (buffer, offset, available) = ObtainStorageBuffer(address, size, resource, bufferIdentifier, program.Hash);
             var bufferHandle = buffer.Handle;
             _presenter.TraceBufferParameter(program.Hash, slot, address, size, bufferHandle.Handle, offset, resource.Written);
@@ -2125,6 +2126,7 @@ internal static unsafe partial class VulkanVideoPresenter
                 if (range.Written)
                 {
                     Diagnostics.GpuWriteLog.Record(range.Base, size, program.Hash, range.Size == size ? "device" : "device-clamped");
+                    if (Diagnostics.SmallWriteTrace.Enabled) Diagnostics.SmallWriteTrace.Record(range.Base, size, program.Hash, -1);
                     if (_worker)
                     {
                         _ = ObtainBufferForSlice(range.Base, size, isWritten: true, isTexelBuffer: false);

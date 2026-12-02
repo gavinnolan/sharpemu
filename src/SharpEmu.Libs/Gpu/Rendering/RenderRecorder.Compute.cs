@@ -110,6 +110,7 @@ internal sealed partial class RenderRecorder
                 {
                     if (!TryWaitForComputePipeline(input, computeProgram.Program, program, out pipeline))
                     {
+                        ClearSkippedOutputs(record, input, program);
                         _host.ResetBindings();
                         return;
                     }
@@ -126,6 +127,36 @@ internal sealed partial class RenderRecorder
         }
 
         _host.ResetBindings();
+    }
+
+    // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_CLEAR_ON_SKIP=<hash,...> logs every skipped dispatch of the listed programs with its
+    // groups and the images it writes, and clears those images to zero instead of leaving their old contents. GTA VI's
+    // 0x59A1AC7F3700DF24 (a tile pass over a float texture that writes a uint image; it never compiles on NVIDIA) is skipped
+    // most often during the cutscene close-ups that wash out to white.
+    private static readonly HashSet<ulong> DiagClearOnSkip = (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_CLEAR_ON_SKIP") ?? "")
+        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        .Select(static text => ulong.TryParse(text.Replace("0x", "", StringComparison.OrdinalIgnoreCase),
+            System.Globalization.NumberStyles.HexNumber, null, out var hash) ? hash : 0)
+        .Where(static hash => hash != 0).ToHashSet();
+    private static long _diagSkipClears;
+
+    private void ClearSkippedOutputs(ResolvedDispatch record, ComputeInputInfo input, ShaderProgramInfo program)
+    {
+        if (!DiagClearOnSkip.Contains(program.Hash)) return;
+        var images = input.Stage.Resources.Images;
+        var written = new System.Text.StringBuilder();
+        for (var index = 0; index < program.Images.Length && index < images.Length; index++)
+        {
+            if (!program.Images[index].Written || images[index].Length < 4) continue;
+            var address = new Images.TextureDescriptorWords(images[index]).BaseAddress;
+            if (address == 0) continue;
+            var cleared = _host.TryClearImageAt(address, 0);
+            written.Append(System.Globalization.CultureInfo.InvariantCulture, $" image{index}=0x{address:X}:{(cleared ? "cleared" : "absent")}");
+        }
+
+        var count = Interlocked.Increment(ref _diagSkipClears);
+        Console.Error.WriteLine(FormattableString.Invariant(
+            $"[GPU][WARN][SKIP_CLEAR] {DateTime.Now:HH:mm:ss.f} n={count} hash=0x{program.Hash:X16} groups={record.GroupsX}x{record.GroupsY}x{record.GroupsZ} indirect=0x{record.IndirectArgumentsAddress:X}{written}"));
     }
 
     // How long a dispatch waits for its compute pipeline before it is skipped. A large compute program can take the driver

@@ -533,6 +533,10 @@ public sealed unsafe partial class CachedImage : IDisposable
 
     public void MarkGpuModified()
     {
+        // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_SMALL_WRITES also follows small GPU-written images (exposure / luminance targets).
+        if (Diagnostics.SmallWriteTrace.Enabled && !_gpuModified)
+            Diagnostics.SmallWriteTrace.RecordImage(Description.Data.Address, Description.Data.Size, Description.Extent.Width,
+                Description.Extent.Height, Description.GuestFormat.ToString());
         RawWriteAfterGpuWrite = false;
         _gpuModified = true;
         TouchResidency();

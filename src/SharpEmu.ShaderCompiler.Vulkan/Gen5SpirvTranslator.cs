@@ -11,7 +11,8 @@ public static partial class Gen5SpirvTranslator
     // LOCAL DIAGNOSTIC: the SHARPEMU_DIAG_LOOP_STEPS entries of one program, for its translation cache key.
     public static string DiagLoopStepOverridesOf(ulong hash) =>
         CompilationContext.LoopStepOverridesOf(hash) + (CompilationContext.DiagEmulatedWave64(hash) ? ";wave64=emulated" : "") +
-        (CompilationContext.DiagStoreDataOf(hash) is { Length: > 0 } store ? ";store=" + store : "");
+        (CompilationContext.DiagStoreDataOf(hash) is { Length: > 0 } store ? ";store=" + store : "") +
+        (CompilationContext.DiagIndexedVgpr(hash) ? ";vgpr=indexed" : "");
 
     private const uint VectorRegisterCount = 512;
     private const uint LdsDwordCount = 8192;
@@ -144,6 +145,20 @@ public static partial class Gen5SpirvTranslator
             .Where(hash => hash != 0).ToHashSet();
 
         internal static bool DiagEmulatedWave64(ulong hash) => _diagEmulatedWave64.Contains(hash);
+
+        // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_INDEXED_VGPR_HASH=<hash,...> keeps the listed programs' VGPR file in one indexed array
+        // instead of resolving V_MOVREL* with selects. GTA VI's BC1/BC3 compressors 0x59A1AC7F3700DF24 / 0x8DD5C2DA13BE9B97 wrap
+        // 176 relative moves in 80 waterfall loops; as selects NVIDIA's compiler never finishes them, so every dispatch is skipped.
+        private static readonly HashSet<ulong> _diagIndexedVgpr = (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_INDEXED_VGPR_HASH") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(text => ulong.TryParse(text.Replace("0x", "", StringComparison.OrdinalIgnoreCase), System.Globalization.NumberStyles.HexNumber, null, out var hash) ? hash : 0)
+            .Where(hash => hash != 0).ToHashSet();
+
+        // "all" applies it to every program (the offline probe's programs carry no hash).
+        private static readonly bool _diagIndexedVgprAll =
+            (Environment.GetEnvironmentVariable("SHARPEMU_DIAG_INDEXED_VGPR_HASH") ?? "").Contains("all", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool DiagIndexedVgpr(ulong hash) => _diagIndexedVgprAll || _diagIndexedVgpr.Contains(hash);
 
         // LOCAL DIAGNOSTIC: SHARPEMU_DIAG_STORE_DATA=<hash>@<pc>=<first vgpr>[,...] (hex hash and pc, decimal vgpr) makes the
         // buffer store at <pc> of program <hash> write the registers from <first vgpr> on instead of its own data, so a binding
@@ -744,13 +759,24 @@ public static partial class Gen5SpirvTranslator
                 var relativeAccesses = _request.Program.Instructions.Count(static instruction =>
                     instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal));
                 var reachable = _dynamicVectorRange.Last - _dynamicVectorRange.First + 1;
-                if (_stage != Gen5SpirvStage.Mesh && (long)relativeAccesses * reachable > MaxRelativeMoveSelects)
+                if (_stage != Gen5SpirvStage.Mesh &&
+                    ((long)relativeAccesses * reachable > MaxRelativeMoveSelects || DiagIndexedVgpr(_request.Hash)))
                 {
                     var file = _module.TypeArray(_uintType, VectorRegisterCount);
                     _vectorRegisters = _module.AddGlobalVariable(
                         _module.TypePointer(SpirvStorageClass.Private, file), SpirvStorageClass.Private, _module.ConstantNull(file));
                     _indexedVectorFile = true;
+                    if (DiagIndexedVgpr(_request.Hash))
+                        Console.Error.WriteLine($"[GPU][INFO] Indexed VGPR file (SHARPEMU_DIAG_INDEXED_VGPR_HASH): hash=0x{_request.Hash:X16} relative_moves={relativeAccesses} reachable={reachable}");
                 }
+                else if (DiagIndexedVgpr(_request.Hash))
+                {
+                    Console.Error.WriteLine($"[GPU][WARN] SHARPEMU_DIAG_INDEXED_VGPR_HASH not applied: hash=0x{_request.Hash:X16} stage={_stage}");
+                }
+            }
+            else if (DiagIndexedVgpr(_request.Hash))
+            {
+                Console.Error.WriteLine($"[GPU][WARN] SHARPEMU_DIAG_INDEXED_VGPR_HASH: no relative moves in hash=0x{_request.Hash:X16}");
             }
 
             // Keep scalar state in uint variables, matching upstream's flag load/store conversion.

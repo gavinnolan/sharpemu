@@ -333,6 +333,10 @@ public interface IRenderHost
 
     bool TryClearImageFromBuffer(ulong address, ulong size, uint packedClear);
 
+    // LOCAL DIAGNOSTIC (SHARPEMU_DIAG_CLEAR_ON_SKIP): clears the image that starts at address to packedClear; false when the
+    // cache holds no image there.
+    bool TryClearImageAt(ulong address, uint packedClear) => false;
+
     bool TryAbsorbDccFill(ulong address, ulong size, uint fillValue);
 
     bool TryFillDccMetadata(ulong address, ulong size, uint fillValue);

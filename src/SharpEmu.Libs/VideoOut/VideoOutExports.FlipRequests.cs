@@ -170,7 +170,7 @@ public static partial class VideoOutExports
         // The CPU export and GPU capture can process the same request; count its acceptance once.
         PerfOverlay.RecordSubmit();
         Audio.FrameLockedAudio.NoteFlip();
-        Kernel.GuestFrameClock.NoteFlip(Audio.FrameLockedAudio.MovieMode);
+        Kernel.GuestFrameClock.NoteFlip(Audio.FrameLockedAudio.MovieDecoding); Diagnostics.SmallWriteTrace.NoteFlip();
         ReportFrameRate(presented: false);
         return 0;
     }

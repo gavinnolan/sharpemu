@@ -189,7 +189,8 @@ internal sealed partial class RenderRecorder
         using (VideoOut.RenderPhaseProfile.MeasureDetail(VideoOut.RenderPhaseProfile.Phase.ComputePipelineWait))
         using (HostCompileStall.Shared.Begin())
         {
-            while (!_pipelines.TryCreateComputePipeline(input, handle, out pipeline))
+            // One attempt per wait: the attempt above already missed, so the first pass waits before trying again.
+            do
             {
                 var remaining = deadline - System.Diagnostics.Stopwatch.GetTimestamp();
                 if (remaining <= 0)
@@ -212,9 +213,10 @@ internal sealed partial class RenderRecorder
                         Scheduling.GpuWorkerRelay.WaitRunningMappingChanges(completion,
                             TimeSpan.FromTicks(remaining * TimeSpan.TicksPerSecond / System.Diagnostics.Stopwatch.Frequency));
                     }
-                    catch (AggregateException)
+                    catch (AggregateException) when (completion.IsFaulted || completion.IsCanceled)
                     {
-                        // A failed compile surfaces where the pipeline is taken.
+                        // A failed compile ends the dispatch with the compile's own exception, not a retry until the bound.
+                        completion.GetAwaiter().GetResult();
                     }
                 }
                 else
@@ -222,6 +224,7 @@ internal sealed partial class RenderRecorder
                     Thread.Yield();
                 }
             }
+            while (!_pipelines.TryCreateComputePipeline(input, handle, out pipeline));
         }
 
         return true;

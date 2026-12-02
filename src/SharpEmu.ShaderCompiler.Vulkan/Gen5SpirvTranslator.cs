@@ -14,6 +14,14 @@ public static partial class Gen5SpirvTranslator
         (CompilationContext.DiagStoreDataOf(hash) is { Length: > 0 } store ? ";store=" + store : "") +
         (CompilationContext.DiagIndexedVgpr(hash) ? ";vgpr=indexed" : "");
 
+    // A change that alters the translations of only the programs using one feature bumps that feature's revision here,
+    // so builds that keep earlier translations (SHARPEMU_DIAG_TRANSLATION_BUILDS) translate exactly those programs again.
+    // Zero for a program that uses none of them, which leaves its cache key as it was.
+    // Relative moves, revision 1: waterfall loops become per-lane moves (Gen5WaterfallRelativeMoves) and bounded moves
+    // select among their few registers whatever the program's other relative moves.
+    public static int TranslationRevision(Gen5ShaderProgram program) =>
+        program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal)) ? 1 : 0;
+
     private const uint VectorRegisterCount = 512;
     private const uint LdsDwordCount = 8192;
     // Graphics stages model LDS as a per-invocation Private array rather than
@@ -756,11 +764,21 @@ public static partial class Gen5SpirvTranslator
                 // hundreds of each (GTA VI's world compute shaders) becomes hundreds of thousands of selects that take the
                 // driver minutes to compile. Past that size the VGPR file is one indexed array instead, which costs a
                 // memory access per VGPR access where the driver cannot keep it in registers, but compiles in seconds.
-                var relativeAccesses = _request.Program.Instructions.Count(static instruction =>
-                    instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal));
+                // A move whose offsets are known selects among only those registers (TryEmitBoundedMoveRelative).
+                var relativeAccesses = 0;
+                var selects = 0L;
                 var reachable = _dynamicVectorRange.Last - _dynamicVectorRange.First + 1;
+                foreach (var instruction in _request.Program.Instructions)
+                {
+                    if (instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal))
+                    {
+                        relativeAccesses++;
+                        selects += TryGetMoveRelativeOffsets(instruction.Pc, out var offsets) ? offsets.Length : reachable;
+                    }
+                }
+
                 if (_stage != Gen5SpirvStage.Mesh &&
-                    ((long)relativeAccesses * reachable > MaxRelativeMoveSelects || DiagIndexedVgpr(_request.Hash)))
+                    (selects > MaxRelativeMoveSelects || DiagIndexedVgpr(_request.Hash)))
                 {
                     var file = _module.TypeArray(_uintType, VectorRegisterCount);
                     _vectorRegisters = _module.AddGlobalVariable(

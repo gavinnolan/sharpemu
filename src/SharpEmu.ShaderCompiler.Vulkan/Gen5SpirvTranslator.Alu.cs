@@ -71,7 +71,7 @@ public static partial class Gen5SpirvTranslator
             }
 
             if (instruction.Opcode is "VMovrelsB32" or "VMovreldB32" or
-                "VMovrelsdB32" or "VMovrelsd2B32")
+                "VMovrelsdB32" or "VMovrelsd2B32" || Ir.Gen5WaterfallRelativeMoves.IsLaneMove(instruction.Opcode))
             {
                 return TryEmitMoveRelative(instruction, destination, out error);
             }
@@ -1933,15 +1933,33 @@ public static partial class Gen5SpirvTranslator
                 return false;
             }
 
-            var m0 = LoadS(M0ScalarRegister);
+            // A per-lane move (Gen5WaterfallRelativeMoves) takes its offset from its own lane's index register, its
+            // last source, where the M0 form takes the wave's M0.
+            var opcode = Ir.Gen5WaterfallRelativeMoves.RelativeForm(instruction.Opcode);
+            uint m0;
+            if (Ir.Gen5WaterfallRelativeMoves.IsLaneMove(instruction.Opcode))
+            {
+                if (instruction.Sources[^1] is not { Kind: Gen5OperandKind.VectorRegister } index)
+                {
+                    error = $"{instruction.Opcode} index must be a vector register";
+                    return false;
+                }
+
+                m0 = LoadV(index.Value);
+            }
+            else
+            {
+                m0 = LoadS(M0ScalarRegister);
+            }
+
             if (!_indexedVectorFile && TryGetMoveRelativeOffsets(instruction.Pc, out var offsets))
             {
-                return TryEmitBoundedMoveRelative(instruction, destination, m0, offsets, out error);
+                return TryEmitBoundedMoveRelative(instruction, opcode, destination, m0, offsets, out error);
             }
 
             uint sourceOffset;
             uint destinationOffset;
-            if (instruction.Opcode == "VMovrelsd2B32")
+            if (opcode == "VMovrelsd2B32")
             {
                 sourceOffset = BitwiseAnd(m0, UInt(0x3FF));
                 destinationOffset = BitwiseAnd(ShiftRightLogical(m0, UInt(16)), UInt(0x3FF));
@@ -1953,7 +1971,7 @@ public static partial class Gen5SpirvTranslator
             }
 
             uint value;
-            if (instruction.Opcode == "VMovreldB32")
+            if (opcode == "VMovreldB32")
             {
                 // Only the destination is relative here; src0 is an ordinary
                 // operand and may be an SGPR or an inline/literal constant.
@@ -1971,7 +1989,7 @@ public static partial class Gen5SpirvTranslator
                 value = LoadVDynamic(IAdd(UInt(source.Value), sourceOffset));
             }
 
-            if (instruction.Opcode == "VMovrelsB32")
+            if (opcode == "VMovrelsB32")
             {
                 StoreV(destination, value);
                 return true;
@@ -1988,6 +2006,7 @@ public static partial class Gen5SpirvTranslator
         // the driver can keep it in hardware registers instead of scratch memory.
         private bool TryEmitBoundedMoveRelative(
             Gen5ShaderInstruction instruction,
+            string opcode,
             uint destination,
             uint m0,
             uint[] offsets,
@@ -1995,7 +2014,7 @@ public static partial class Gen5SpirvTranslator
         {
             error = string.Empty;
             uint value;
-            if (instruction.Opcode == "VMovreldB32")
+            if (opcode == "VMovreldB32")
             {
                 value = GetRawSource(instruction, 0);
             }
@@ -2020,7 +2039,7 @@ public static partial class Gen5SpirvTranslator
                 }
             }
 
-            if (instruction.Opcode == "VMovrelsB32")
+            if (opcode == "VMovrelsB32")
             {
                 StoreV(destination, value);
                 return true;

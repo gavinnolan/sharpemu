@@ -215,6 +215,10 @@ internal static class TranslationDiskCache
                 writer.Write((int)programKey.Stage);
                 writer.Write(programKey.Hash);
                 if (SharpEmu.ShaderCompiler.Vulkan.Gen5SpirvTranslator.DiagLoopStepOverridesOf(programKey.Hash) is { Length: > 0 } loopSteps) writer.Write(loopSteps);
+                if (SharpEmu.ShaderCompiler.Vulkan.Gen5SpirvTranslator.TranslationRevision(request.Program) is not 0 and var revision)
+                {
+                    writer.Write(revision);
+                }
                 writer.Write(programKey.UserDataCount);
                 writer.Write(programKey.CodeSize);
                 writer.Write(programKey.ContinuationAddressOffset);

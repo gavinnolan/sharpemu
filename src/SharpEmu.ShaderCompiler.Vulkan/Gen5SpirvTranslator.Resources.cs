@@ -136,6 +136,12 @@ public static partial class Gen5SpirvTranslator
             return false;
         }
 
+        // Waterfall loops around relative moves become per-lane moves (no loop, broadcast or wave-wide compare).
+        if (Ir.Gen5WaterfallRelativeMoves.Rewrite(request.Program) is { } straight && !ReferenceEquals(straight, request.Program))
+        {
+            request = request.WithProgram(straight);
+        }
+
         request = ShareLinkedCallBodies(request, out var sharedCalls);
         var arguments = request.Bindings.CallArgumentCount != 0 ? callArguments : null;
         var targetSlots = request.Bindings.CallTargetCount != 0 ? callTargets : null;

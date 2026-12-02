@@ -52,13 +52,19 @@ public class Wave64HalfMaskDeviceTests(HeadlessVulkanFixture fixture) : IClassFi
     // fixedThreadsX and fixedThreadsY put a thread count that can end inside the group in the module. With
     // dispatchLimits the thread count comes with each dispatch instead, and the pipeline runs once per entry.
     protected uint[] Run(uint localDataShareDwords = 0, uint sizeX = 8, uint sizeY = 8, bool? laneLocal = null,
-        uint? fixedThreadsX = null, uint? fixedThreadsY = null, (uint X, uint Y)[]? dispatchLimits = null, bool needsHalfWaveSubgroups = false)
+        uint? fixedThreadsX = null, uint? fixedThreadsY = null, (uint X, uint Y)[]? dispatchLimits = null, bool needsHalfWaveSubgroups = false,
+        bool? straightWaterfalls = null)
     {
         var threads = sizeX * sizeY;
         Add(Vop2(0, "VLshlrevB32", 5, Operand(2), Gen5Operand.Vector(2)));
         Add(BufferAccess(0, "BufferStoreDword", 4, vectorData: 4, offsetEnabled: true, vectorAddress: 5));
         Add(EndProgram(0));
         var program = Program([.. _instructions]);
+        if (straightWaterfalls is { } straight)
+        {
+            Assert.Equal(straight, !ReferenceEquals(program, Gen5WaterfallRelativeMoves.Rewrite(program)));
+        }
+
         if (laneLocal is { } expected)
         {
             Assert.Equal(expected, Gen5WaveLaneLocalAnalysis.IsLaneLocal(program, new HashSet<uint>(), out var reason));
@@ -561,6 +567,72 @@ public class Wave64HalfMaskDeviceTests(HeadlessVulkanFixture fixture) : IClassFi
         var lanes = Run();
         for (uint lane = 0; lane < 64; lane++)
             Assert.Equal((4u << 16) | (100 + (lane & 3)), lanes[lane]);
+    }
+
+    // A waterfall loop around relative moves (Gen5WaterfallRelativeMoves) runs as per-lane moves: each lane reads the
+    // register its own index picks, 0, 3, 6 or 9 past v10.
+    [Fact]
+    public void AStraightenedRelativeLoadWaterfall_ReadsEachLanesOwnRegister()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAndB32", 3, Operand(3), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VMulU32U24", 3, Operand(3), Gen5Operand.Vector(3)));
+        for (uint register = 0; register < 12; register++)
+            Add(MoveVector(0, 10 + register, 100 + register));
+        Add(Sop1(0, "SMovB64", 0, Gen5Operand.Scalar(Exec)));
+        Add(Sop1(0, "SMovB64", 20, Gen5Operand.Scalar(Exec)));
+        AddRelativeWaterfall(20, new Gen5ShaderInstruction(0, Gen5ShaderEncoding.Vop1, "VMovrelsB32", [0u],
+            [Gen5Operand.Vector(10), Gen5Operand.Scalar(124)], [Gen5Operand.Vector(5)], null));
+        Add(Vop1(0, "VMovB32", 4, Gen5Operand.Vector(5)));
+
+        var lanes = Run(straightWaterfalls: true);
+        for (uint lane = 0; lane < 64; lane++)
+            Assert.Equal(100 + 3 * (lane & 3), lanes[lane]);
+    }
+
+    // The relative store writes only the register the lane's own index picks: the sum of the twelve candidates is the
+    // value stored, and lanes outside the entry EXEC (lane 40 and up) keep the 7 they held.
+    [Fact]
+    public void AStraightenedRelativeStoreWaterfall_WritesOnlyEachActiveLanesOwnRegister()
+    {
+        if (!Ready()) return;
+        Lane();
+        Add(Vop2(0, "VAndB32", 3, Operand(3), Gen5Operand.Vector(2)));
+        Add(Vop2(0, "VMulU32U24", 3, Operand(3), Gen5Operand.Vector(3)));
+        for (uint register = 0; register < 12; register++)
+            Add(MoveVector(0, 10 + register, 0));
+        Add(Vop2(0, "VAddU32", 6, Operand(1000), Gen5Operand.Vector(2)));
+        Add(MoveVector(0, 4, 7));
+        Add(Sop1(0, "SMovB64", 0, Gen5Operand.Scalar(Exec)));
+        Add(Vopc(0, "VCmpxGtU32", Operand(40), 2));
+        Add(Sop1(0, "SMovB64", 20, Gen5Operand.Scalar(Exec)));
+        AddRelativeWaterfall(20, new Gen5ShaderInstruction(0, Gen5ShaderEncoding.Vop1, "VMovreldB32", [0u],
+            [Gen5Operand.Vector(6)], [Gen5Operand.Vector(10)], null));
+        Add(Vopc(0, "VCmpxGtU32", Operand(40), 2));
+        Add(Vop1(0, "VMovB32", 4, Gen5Operand.Vector(10)));
+        for (uint register = 1; register < 12; register++)
+            Add(Vop2(0, "VAddU32", 4, Gen5Operand.Vector(10 + register), Gen5Operand.Vector(4)));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(0)));
+
+        var lanes = Run(straightWaterfalls: true);
+        for (uint lane = 0; lane < 64; lane++)
+            Assert.Equal(lane < 40 ? 1000 + lane : 7u, lanes[lane]);
+    }
+
+    // V_READFIRSTLANE s22, v3; V_CMPX_EQ s22, v3; M0 = s22; the move; S_ANDN2 s[lanes], s[lanes], EXEC; EXEC = s[lanes];
+    // S_CBRANCH_SCC1 back; then EXEC = s[0:1], saved before the loop.
+    private void AddRelativeWaterfall(uint lanes, Gen5ShaderInstruction move)
+    {
+        var header = Add(ReadFirstLane(0, 22, 3));
+        Add(Vopc(0, "VCmpxEqU32", Gen5Operand.Scalar(22), 3));
+        Add(Sop1(0, "SMovB32", 124, Gen5Operand.Scalar(22)));
+        Add(move);
+        Add(Sop2(0, "SAndn2B64", lanes, Gen5Operand.Scalar(lanes), Gen5Operand.Scalar(Exec)));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(lanes)));
+        var back = Add(Branch(0, "SCbranchScc1", 0));
+        Add(Sop1(0, "SMovB64", Exec, Gen5Operand.Scalar(0)));
+        Point(back, header);
     }
 
     // The refit also shares a value inside groups of four lanes: DS_BPERMUTE with the byte address (lane << 2) & 0x70

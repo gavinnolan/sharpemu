@@ -906,6 +906,21 @@ public sealed partial class GuestImageCache
         return false;
     }
 
+    // The latest scheduler tick whose work accessed an image over [address, address + size); ulong.MaxValue while an image
+    // readback is still to land there.
+    public ulong LatestGpuUseTick(ulong address, ulong size)
+    {
+        if (!IsValidRange(address, size) || _readbackLandings.Overlaps(address, size)) return ulong.MaxValue;
+        using var held = _lock.Hold();
+        ulong latest = 0;
+        foreach (var imageIdentifier in FindImagesInRange(address, size, pageOverlap: false, includeParked: true))
+        {
+            if (_slots.TryGet(imageIdentifier) is { } image) latest = Math.Max(latest, image.LastAccessTick);
+        }
+
+        return latest;
+    }
+
     // The guest unmapped the range: drop its metadata and every image in it without a readback.
     void IGuestImageStore.Unregister(ulong address, ulong size)
     {

@@ -259,11 +259,98 @@ public sealed class MappingDrainTests
         Assert.Single(device.Submits);
     }
 
-    private static GuestGpuMemory CreateMemory(SubmissionScheduler scheduler)
+    [Fact]
+    public void AMappingChangeOverRangesTheGpuIsDoneWithSkipsTheDrain()
+    {
+        var device = new FakeTickDevice { CompleteOnSubmit = true };
+        using var scheduler = NewActiveScheduler(device);
+        var activity = new FakeRangeActivity();
+        using var memory = CreateMemory(scheduler, activity);
+        _ = scheduler.Current.Handle;
+
+        memory.RunMappingChange(() => memory.Unregister(Address, Size), [(Address, Size)]);
+
+        Assert.Empty(device.Submits);
+        Assert.False(memory.Covers(Address, Size));
+        Assert.Equal(1, activity.Settled);
+        Assert.Contains((Address, Size), activity.Asked);
+    }
+
+    [Fact]
+    public void AMappingChangeOverARangeTheGpuMayStillUseDrains()
+    {
+        var device = new FakeTickDevice { CompleteOnSubmit = true };
+        using var scheduler = NewActiveScheduler(device);
+        var activity = new FakeRangeActivity { Busy = (Address + Size, Size) };
+        using var memory = CreateMemory(scheduler, activity);
+        _ = scheduler.Current.Handle;
+
+        memory.RunMappingChange(() =>
+        {
+            memory.Unregister(Address, Size);
+            memory.Unregister(Address + Size, Size);
+        }, [(Address, Size), (Address + Size, Size)]);
+
+        Assert.Single(device.Submits);
+        Assert.True(scheduler.IsTickComplete(1));
+        Assert.False(memory.Covers(Address, 2 * Size));
+    }
+
+    [Fact]
+    public void AMappingChangeWithUnknownRangesDrains()
+    {
+        var device = new FakeTickDevice { CompleteOnSubmit = true };
+        using var scheduler = NewActiveScheduler(device);
+        var activity = new FakeRangeActivity();
+        using var memory = CreateMemory(scheduler, activity);
+        _ = scheduler.Current.Handle;
+
+        memory.RunMappingChange(() => memory.Unregister(Address, Size));
+
+        Assert.Single(device.Submits);
+        Assert.Equal(0, activity.Settled);
+    }
+
+    [Fact]
+    public void AnUnmapOutsideTheCheckedRangesStillDrains()
+    {
+        var device = new FakeTickDevice { CompleteOnSubmit = true };
+        using var scheduler = NewActiveScheduler(device);
+        var activity = new FakeRangeActivity { Busy = (Address + Size, Size) };
+        using var memory = CreateMemory(scheduler, activity);
+        _ = scheduler.Current.Handle;
+
+        memory.RunMappingChange(() =>
+        {
+            memory.Unregister(Address, Size);
+            Assert.Empty(device.Submits);
+            memory.Unregister(Address + Size, Size);
+        }, [(Address, Size)]);
+
+        Assert.Single(device.Submits);
+        Assert.False(memory.Covers(Address + Size, Size));
+    }
+
+    private sealed class FakeRangeActivity : IGpuRangeActivity
+    {
+        public (ulong Address, ulong Size)? Busy;
+        public int Settled;
+        public readonly List<(ulong, ulong)> Asked = [];
+
+        public void SettleCompletedWork() => Settled++;
+
+        public bool MayAccess(ulong address, ulong size)
+        {
+            Asked.Add((address, size));
+            return Busy is { } busy && address < busy.Address + busy.Size && busy.Address < address + size;
+        }
+    }
+
+    private static GuestGpuMemory CreateMemory(SubmissionScheduler scheduler, IGpuRangeActivity? activity = null)
     {
         var memory = new GuestGpuMemory(new RecordingAddressSpace());
         memory.Register(Address, 2 * Size, GuestPageProtection.Read | GuestPageProtection.Write);
-        memory.AttachGpuQueue(null, scheduler);
+        memory.AttachGpuQueue(null, scheduler, activity);
         return memory;
     }
 

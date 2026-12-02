@@ -3442,7 +3442,8 @@ public static partial class KernelMemoryCompatExports
         int protection, ulong flags, ulong directMemoryStart, ulong alignment)
         => RunMappingTransaction(
             () => MapDirectMemoryTransaction(ctx, inOutAddressPointer, length, protection, flags, directMemoryStart, alignment),
-            () => IsNewMappingOutsideGpuMemory(ctx, inOutAddressPointer, length, flags));
+            () => IsNewMappingOutsideGpuMemory(ctx, inOutAddressPointer, length, flags),
+            () => FixedPlacementRange(ctx, inOutAddressPointer, length, flags));
 
     // A kernel-placed mapping lands in free space; a fixed one must target untouched space.
     private static bool IsNewMappingOutsideGpuMemory(CpuContext ctx, ulong inOutAddressPointer, ulong length, ulong flags) =>
@@ -3519,7 +3520,8 @@ public static partial class KernelMemoryCompatExports
         Target = Generation.Gen4 | Generation.Gen5,
         LibraryName = "libKernel")]
     public static int KernelMapNamedFlexibleMemory(CpuContext ctx)
-        => RunMappingTransaction(() => MapFlexibleMemoryCore(ctx));
+        => RunMappingTransaction(() => MapFlexibleMemoryCore(ctx), touchedRanges: () =>
+            FixedPlacementRange(ctx, ctx[CpuRegister.Rdi], ctx[CpuRegister.Rsi], ctx[CpuRegister.Rcx]));
 
     private static int MapFlexibleMemoryCore(CpuContext ctx)
     {
@@ -3634,7 +3636,8 @@ public static partial class KernelMemoryCompatExports
         Target = Generation.Gen4 | Generation.Gen5,
         LibraryName = "libKernel")]
     public static int KernelMunmap(CpuContext ctx)
-        => RunMappingTransaction(() => UnmapMemoryCore(ctx));
+        => RunMappingTransaction(() => UnmapMemoryCore(ctx),
+            touchedRanges: () => PageRange(ctx[CpuRegister.Rdi], ctx[CpuRegister.Rsi]));
 
     private static int UnmapMemoryCore(CpuContext ctx)
     {
@@ -6193,7 +6196,32 @@ public static partial class KernelMemoryCompatExports
     // One transaction for the whole batch: every entry would otherwise hand the GPU worker
     // its own mapping change and wait for the GPU to drain before it could run.
     private static int KernelBatchMapCore(CpuContext ctx, int flags)
-        => RunMappingTransaction(() => KernelBatchMapTransaction(ctx, flags), () => BatchOnlyAddsOutsideGpuMemory(ctx, flags));
+        => RunMappingTransaction(() => KernelBatchMapTransaction(ctx, flags), () => BatchOnlyAddsOutsideGpuMemory(ctx, flags),
+            () => BatchTouchedRanges(ctx, flags));
+
+    // The ranges the entries unmap, protect or place at fixed addresses; null when an entry cannot be read.
+    private static IReadOnlyList<(ulong Address, ulong Size)>? BatchTouchedRanges(CpuContext ctx, int flags)
+    {
+        var entriesAddress = ctx[CpuRegister.Rdi];
+        var entryCount = unchecked((int)ctx[CpuRegister.Rsi]);
+        if (entryCount <= 0 || entryCount > 4096)
+            return null;
+        var ranges = new List<(ulong Address, ulong Size)>(entryCount);
+        for (var index = 0; index < entryCount; index++)
+        {
+            var entryAddress = entriesAddress + (ulong)(index * OrbisKernelBatchMapEntrySize);
+            if (!TryReadBatchMapEntry(ctx, entryAddress, out var entry))
+                return null;
+            var placesMapping = entry.Operation is OrbisKernelMapOpMapDirect or OrbisKernelMapOpMapFlexible;
+            if (placesMapping && (unchecked((uint)flags) & OrbisKernelMapFixed) == 0)
+                continue;
+            if (PageRange(entry.Start, entry.Length) is not { } range)
+                return null;
+            ranges.AddRange(range);
+        }
+
+        return ranges;
+    }
 
     // Only map operations, each placing memory where the GPU has never looked.
     private static bool BatchOnlyAddsOutsideGpuMemory(CpuContext ctx, int flags)

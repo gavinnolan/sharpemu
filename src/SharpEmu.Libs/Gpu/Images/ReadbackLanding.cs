@@ -27,6 +27,17 @@ internal sealed class ReadbackLandings
         return landing;
     }
 
+    // Whether a readback still to land covers part of [address, address + size).
+    public bool Overlaps(ulong address, ulong size)
+    {
+        foreach (var landing in Pending)
+        {
+            if (address < landing.Address + landing.Size && landing.Address < address + size) return true;
+        }
+
+        return false;
+    }
+
     public void Remove(ReadbackLanding landing)
     {
         lock (_gate)
@@ -70,6 +81,10 @@ internal sealed class ReadbackLanding
     private readonly long[] _storedPages;
     private readonly object _gate = new();
     private bool _landed;
+
+    public ulong Address => _address;
+
+    public ulong Size => (ulong)_size;
 
     internal ReadbackLanding(ReadbackLandings queue, ulong address, ReadOnlySpan<byte> snapshot)
     {

@@ -249,6 +249,25 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
     public bool TrySynchronizeCpuRead(ulong address, ulong size) =>
         TrySynchronizeCpuRead(address, size, GuestMemoryProfile.ReadbackSource.CpuReadSynchronization);
 
+    // The registered buffers over the range: the latest scheduler tick that bound or wrote any of them; ulong.MaxValue while
+    // a readback is still to land in the range. Called on the GPU worker, which owns the registry.
+    public ulong LatestGpuUseTick(ulong address, ulong size)
+    {
+        if (size == 0 || address > ulong.MaxValue - size) return ulong.MaxValue;
+        if (OverlapsEagerReadback(address, size)) return ulong.MaxValue;
+        ulong latest = 0;
+        var end = address + size;
+        for (var index = _registry.FindFirstOverlappingIndex(address); index < _registry.RegisteredCount; index++)
+        {
+            if (_registry.GetRegisteredAddress(index) >= end) break;
+            var buffer = _registry.GetBuffer(_registry.GetRegisteredIdentifier(index));
+            if (buffer.HasForeignReads) return ulong.MaxValue;
+            latest = Math.Max(latest, Math.Max(buffer.LastSchedulerUseTick, buffer.LastGpuWriteTick));
+        }
+
+        return latest;
+    }
+
     public bool TrySynchronizeCpuRead(ulong address, ulong size, GuestMemoryProfile.ReadbackSource source) =>
         !_tracker.MayHaveGpuDirtyPages(address, size) ||
         !_tracker.HasGpuDirtyPages(address, size) ||
@@ -2508,6 +2527,9 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
             NoteHotReadback(guestAddress, size);
         }
 
+        // The copies read their buffers in this tick, and their bytes land in guest memory after it.
+        foreach (var copy in copies) copy.Buffer.NoteSchedulerUse(_scheduler.CurrentTick);
+
         if (copies.Count != 0 && !buffer.IsMapped)
         {
             buffer.NoteReadback();
@@ -2937,7 +2959,9 @@ public sealed unsafe partial class GuestBufferCache : IGuestBufferStore, IDispos
 
     private void TouchBuffer(ResourceSlotIdentifier identifier)
     {
-        if (_device.Residency is not null) _registry.GetBuffer(identifier).TouchResidency();
+        var touched = _registry.GetBuffer(identifier);
+        if (_device.Residency is not null) touched.TouchResidency();
+        touched.NoteSchedulerUse(_scheduler.CurrentTick);
         _registry.MarkBufferUsed(identifier, _retirementPolicy.CurrentTick);
     }
 

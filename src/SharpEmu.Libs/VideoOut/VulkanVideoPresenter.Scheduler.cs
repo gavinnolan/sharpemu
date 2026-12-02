@@ -136,7 +136,7 @@ internal static unsafe partial class VulkanVideoPresenter
         private void AttachGuestGpuMemory()
         {
             GuestGpuMemoryHook.Current?.AttachStores(_bufferCache, _imageCache);
-            GuestGpuMemoryHook.Current?.AttachGpuQueue(_relay, _scheduler);
+            GuestGpuMemoryHook.Current?.AttachGpuQueue(_relay, _scheduler, this);
         }
 
         // Close admission, run accepted commands, drain the stores (images first), finish GPU work, shut down, detach.

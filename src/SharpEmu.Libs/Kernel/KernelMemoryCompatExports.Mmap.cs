@@ -88,7 +88,7 @@ public static partial class KernelMemoryCompatExports
                     return MemoryFault;
                 return protection == 3 ? 0 : ProtectMappedRange(ctx, mapped, length, protection);
             }
-        });
+        }, touchedRanges: () => (flags & OrbisKernelMapFixed) == 0 ? [] : PageRange(requested, length));
         if (result == 0)
             address = mapped;
         return result;

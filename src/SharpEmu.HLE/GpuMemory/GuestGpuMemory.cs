@@ -47,7 +47,7 @@ public sealed class GuestGpuMemory : IDisposable
     private long _spanVersion;
 
     public long SpanVersion => Interlocked.Read(ref _spanVersion);
-    private sealed record GpuAttachment(IGpuQueueRelay? Gpu, IGpuTickScheduler? Scheduler);
+    private sealed record GpuAttachment(IGpuQueueRelay? Gpu, IGpuTickScheduler? Scheduler, IGpuRangeActivity? Activity);
 
     private readonly object _attachGate = new();
     private GpuAttachment? _attachment;
@@ -564,7 +564,7 @@ public sealed class GuestGpuMemory : IDisposable
             if (attachment?.Gpu is { } gpu && !gpu.IsGpuQueueThread)
             {
                 var relayed = System.Diagnostics.Stopwatch.GetTimestamp();
-                if (gpu.TryRunMappingChange(() => Unmap(attachment.Scheduler)))
+                if (gpu.TryRunMappingChange(() => Unmap(attachment)))
                 {
                     NoteSlowRelay("unmap", address, size, relayed);
                     return;
@@ -575,16 +575,20 @@ public sealed class GuestGpuMemory : IDisposable
                 continue;
             }
 
-            Unmap(attachment?.Scheduler);
+            Unmap(attachment);
             return;
         }
 
-        void Unmap(IGpuTickScheduler? scheduler)
+        void Unmap(GpuAttachment? attachment)
         {
-            if (scheduler is { Active: true })
+            // Usually inside a mapping transaction whose own check already covered this range; it holds the mapping lock
+            // here, so completed work is not settled again.
+            if (attachment?.Scheduler is { Active: true } scheduler &&
+                (attachment.Activity is not { } activity || activity.MayAccess(address, size)))
             {
                 using var drainScope = GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.UnregisterDrain);
                 scheduler.FinishMemoryAccess();
+                NoteMappingDrain(scoped: false);
             }
 
             using (GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.UnregisterBuffers))
@@ -632,8 +636,9 @@ public sealed class GuestGpuMemory : IDisposable
         }
     }
 
-    // Enter the GPU worker before the caller takes locks used by GPU memory reads.
-    public void RunMappingChange(Action change)
+    // Enter the GPU worker before the caller takes locks used by GPU memory reads. touched names every guest range the change
+    // may unmap, remap or protect (null: unknown); when the GPU is done with all of them the change runs without draining it.
+    public void RunMappingChange(Action change, IReadOnlyList<(ulong Address, ulong Size)>? touched = null)
     {
         using var requestScope = GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.MappingRequest);
         for (;;)
@@ -654,7 +659,7 @@ public sealed class GuestGpuMemory : IDisposable
                 var accepted = gpu.TryRunMappingChange(() =>
                 {
                     callbackStarted = GuestMemoryProfile.GetTimestamp();
-                    ApplyChange(attachment.Scheduler);
+                    ApplyChange(attachment);
                     callbackFinished = GuestMemoryProfile.GetTimestamp();
                 });
                 var callerResumed = GuestMemoryProfile.GetTimestamp();
@@ -676,29 +681,63 @@ public sealed class GuestGpuMemory : IDisposable
                 continue;
             }
 
-            ApplyChange(attachment?.Scheduler);
+            ApplyChange(attachment);
             return;
         }
 
-        void ApplyChange(IGpuTickScheduler? scheduler)
+        void ApplyChange(GpuAttachment? attachment)
         {
             // Finish callbacks before the mapping transaction takes its locks.
-            if (scheduler is { Active: true })
+            if (attachment?.Scheduler is { Active: true } scheduler)
             {
-                using var drainScope = GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.MappingDrain);
-                scheduler.FinishMemoryAccess();
+                if (IsIdle(attachment.Activity, touched))
+                {
+                    NoteMappingDrain(scoped: true);
+                }
+                else
+                {
+                    using var drainScope = GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.MappingDrain);
+                    scheduler.FinishMemoryAccess();
+                    NoteMappingDrain(scoped: false);
+                }
             }
             using (GuestMemoryProfile.Measure(GuestMemoryProfile.Operation.MappingApply))
                 change();
         }
     }
 
+    private static bool IsIdle(IGpuRangeActivity? activity, IReadOnlyList<(ulong Address, ulong Size)>? touched)
+    {
+        if (activity is null || touched is null) return false;
+        activity.SettleCompletedWork();
+        foreach (var (address, size) in touched)
+        {
+            if (activity.MayAccess(address, size)) return false;
+        }
+
+        return true;
+    }
+
+    private static long _scopedMappingChanges;
+    private static long _drainedMappingChanges;
+
+    // Counts the mapping changes that skipped the GPU drain and those that drained, logged at powers of two.
+    private static void NoteMappingDrain(bool scoped)
+    {
+        var count = scoped ? Interlocked.Increment(ref _scopedMappingChanges) : Interlocked.Increment(ref _drainedMappingChanges);
+        if ((count & (count - 1)) == 0 && count >= 16)
+        {
+            Console.Error.WriteLine(
+                $"[PERF][MAPPING_DRAIN] scoped={Interlocked.Read(ref _scopedMappingChanges)} drained={Interlocked.Read(ref _drainedMappingChanges)}");
+        }
+    }
+
     // Publish both references together so an unmap cannot use a mismatched pair.
-    public void AttachGpuQueue(IGpuQueueRelay? gpu, IGpuTickScheduler? scheduler)
+    public void AttachGpuQueue(IGpuQueueRelay? gpu, IGpuTickScheduler? scheduler, IGpuRangeActivity? activity = null)
     {
         lock (_attachGate)
         {
-            Volatile.Write(ref _attachment, gpu == null && scheduler == null ? null : new GpuAttachment(gpu, scheduler));
+            Volatile.Write(ref _attachment, gpu == null && scheduler == null ? null : new GpuAttachment(gpu, scheduler, activity));
             Monitor.PulseAll(_attachGate);
         }
     }

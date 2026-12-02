@@ -420,7 +420,8 @@ public static partial class KernelMemoryCompatExports
         => RunMappingTransaction(
             () => ReserveBackingRangeCore(ctx, pointer, length, flags, alignment),
             () => (flags & OrbisKernelMapFixed) == 0 ||
-                (ctx.TryReadUInt64(pointer, out var requested) && IsUntouchedByGpu(requested, length)));
+                (ctx.TryReadUInt64(pointer, out var requested) && IsUntouchedByGpu(requested, length)),
+            () => FixedPlacementRange(ctx, pointer, length, flags));
 
     internal static bool TryReserveDriverMemory(ICpuMemory memory, ulong length, ulong alignment, out ulong address)
     {
@@ -451,7 +452,10 @@ public static partial class KernelMemoryCompatExports
     [ThreadStatic]
     private static bool _directMappingTransaction;
 
-    private static int RunMappingTransaction(Func<int> transaction, Func<bool>? onlyAddsOutsideGpuMemory = null)
+    // touchedRanges names every guest range the transaction may unmap, remap or protect, or returns null when that is not
+    // known up front (a direct memory release, say); the GPU worker skips its drain when the GPU is done with all of them.
+    private static int RunMappingTransaction(Func<int> transaction, Func<bool>? onlyAddsOutsideGpuMemory = null,
+        Func<IReadOnlyList<(ulong Address, ulong Size)>?>? touchedRanges = null)
     {
         // GPU handoff must precede locks needed by image and buffer reads.
         if (Monitor.IsEntered(_memoryGate))
@@ -489,9 +493,24 @@ public static partial class KernelMemoryCompatExports
             {
                 _insideMappingTransaction = false;
             }
-        });
+        }, touchedRanges?.Invoke());
         return result;
     }
+
+    // The pages of [address, address + length), or null when the range is empty or wraps.
+    private static IReadOnlyList<(ulong Address, ulong Size)>? PageRange(ulong address, ulong length)
+    {
+        if (length == 0 || address > ulong.MaxValue - length - (OrbisPageSize - 1)) return null;
+        var start = address & ~(OrbisPageSize - 1);
+        var end = (address + length + OrbisPageSize - 1) & ~(OrbisPageSize - 1);
+        return [(start, end - start)];
+    }
+
+    // A MAP_FIXED placement through an in/out address pointer touches the requested range; a kernel-placed one lands in
+    // free space and touches nothing the GPU uses.
+    private static IReadOnlyList<(ulong Address, ulong Size)>? FixedPlacementRange(CpuContext ctx, ulong pointer, ulong length, ulong flags) =>
+        (flags & OrbisKernelMapFixed) == 0 ? [] :
+        ctx.TryReadUInt64(pointer, out var requested) ? PageRange(requested, length) : null;
 
     private static int ReserveBackingRangeCore(CpuContext ctx, ulong pointer, ulong length, ulong flags, ulong alignment)
     {

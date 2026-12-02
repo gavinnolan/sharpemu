@@ -259,6 +259,15 @@ public unsafe class GpuBuffer : IDisposable
     // A readback of it only has to wait for that tick, not for all queued work.
     public ulong LastGpuWriteTick { get; private set; }
 
+    // The latest scheduler tick of GPU work that bound this buffer (GuestBufferCache.TouchBuffer); with LastGpuWriteTick it
+    // tells a mapping change whether in-flight work can still use the buffer's guest range.
+    public ulong LastSchedulerUseTick { get; private set; }
+
+    public void NoteSchedulerUse(ulong tick)
+    {
+        if (tick > LastSchedulerUseTick) LastSchedulerUseTick = tick;
+    }
+
     private readonly WriteTickMap _writeTicks = new();
     private int _writeTickPruneCount = 64;
 
@@ -585,6 +594,9 @@ public unsafe class GpuBuffer : IDisposable
     private int _disposeDeferred;
 
     public void RetainForeignRead() => Interlocked.Increment(ref _foreignReads);
+
+    // An asynchronous download of the buffer has not finished: its bytes are still to land in guest memory.
+    public bool HasForeignReads => Volatile.Read(ref _foreignReads) != 0;
 
     public void ReleaseForeignRead()
     {

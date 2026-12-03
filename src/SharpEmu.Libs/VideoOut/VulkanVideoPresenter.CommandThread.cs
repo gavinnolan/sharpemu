@@ -105,6 +105,10 @@ internal static partial class VulkanVideoPresenter
         private const int RestInlineItems = 8;
         private const int RestChunkItems = 32;
         internal const ulong SmallTransferBytes = 64;
+        // A copy whose source is settled in guest memory is shadowed up to this size: the command thread reads what the
+        // copy will write instead of waiting for the render thread to run it (descriptor and constant tables the title
+        // copies each frame are read back by resource evaluation).
+        internal const ulong ShadowedCopyBytes = 1 << 20;
 
         private readonly Presenter _presenter;
         private readonly CommandStreamQueue _queue;

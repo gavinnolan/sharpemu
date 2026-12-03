@@ -1021,7 +1021,7 @@ internal static unsafe partial class VulkanVideoPresenter
             if (OnCommandThread)
             {
                 uint[]? words = null;
-                if (!destinationIsGds && !sourceIsGds && size != 0 && size <= CommandThread.SmallTransferBytes && ((destination | size) & 3) == 0)
+                if (!destinationIsGds && !sourceIsGds && size != 0 && size <= CommandThread.ShadowedCopyBytes && ((destination | size) & 3) == 0)
                 {
                     var settled = new uint[size / sizeof(uint)];
                     if (TryReadSettledSource(source, System.Runtime.InteropServices.MemoryMarshal.AsBytes(settled.AsSpan())))

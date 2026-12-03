@@ -12,6 +12,7 @@ internal sealed class RayExpressionEvaluator
     private readonly Dictionary<string, uint> _names;
     private readonly Dictionary<uint, (SpirvOp Opcode, uint[] Operands)> _expressions = [];
     private readonly Dictionary<uint, uint> _inputs = [];
+    private readonly Dictionary<uint, SpirvOp> _otherResults = [];
 
     public RayExpressionEvaluator(byte[] spirv)
     {
@@ -24,11 +25,22 @@ internal sealed class RayExpressionEvaluator
             var opcode = (SpirvOp)(words[offset] & 0xFFFF);
             if (IsExpression(opcode))
                 _expressions.Add(words[offset + 2], (opcode, words[(offset + 3)..(offset + count)]));
+            else if (count > 2)
+                _otherResults.TryAdd(words[offset + 2], opcode);
             offset += count;
         }
     }
 
-    public void Set(string name, uint value) => _inputs[_names[name]] = value;
+    // An input named on a bitcast also sets the bitcast's operand: an emitter that reads the same loaded bits as an
+    // integer and as a float names only the float.
+    public void Set(string name, uint value)
+    {
+        var id = _names[name];
+        _inputs[id] = value;
+        if (_expressions.TryGetValue(id, out var expression) && expression.Opcode == SpirvOp.Bitcast)
+            _inputs[expression.Operands[0]] = value;
+    }
+
     public void SetFloat(string name, float value) => Set(name, Bits(value));
     public uint Read(string name) => Evaluate(_names[name], []);
     public float ReadFloat(string name) => Float(Read(name));
@@ -38,7 +50,8 @@ internal sealed class RayExpressionEvaluator
         if (_inputs.TryGetValue(id, out var input)) return input;
         if (cache.TryGetValue(id, out var cached)) return cached;
         if (!_expressions.TryGetValue(id, out var expression))
-            throw new InvalidOperationException($"No scalar expression or input for SPIR-V ID {id}.");
+            throw new InvalidOperationException($"No scalar expression or input for SPIR-V ID {id} " +
+                $"({(_otherResults.TryGetValue(id, out var other) ? other.ToString() : "unknown")}).");
         var (opcode, args) = expression;
         uint U(int index) => Evaluate(args[index], cache);
         float F(int index) => Float(U(index));
@@ -51,6 +64,8 @@ internal sealed class RayExpressionEvaluator
             SpirvOp.Select => U(0) != 0 ? U(1) : U(2),
             SpirvOp.IAdd => unchecked(U(0) + U(1)),
             SpirvOp.BitwiseAnd => U(0) & U(1),
+            SpirvOp.BitwiseOr => U(0) | U(1),
+            SpirvOp.BitwiseXor => U(0) ^ U(1),
             SpirvOp.ShiftLeftLogical => U(0) << checked((int)U(1)),
             SpirvOp.ShiftRightLogical => U(0) >> checked((int)U(1)),
             SpirvOp.FAdd => Bits(F(0) + F(1)),
@@ -60,6 +75,7 @@ internal sealed class RayExpressionEvaluator
             SpirvOp.IsNan => Boolean(float.IsNaN(F(0))),
             SpirvOp.IEqual => Boolean(U(0) == U(1)),
             SpirvOp.INotEqual => Boolean(U(0) != U(1)),
+            SpirvOp.ULessThanEqual => Boolean(U(0) <= U(1)),
             SpirvOp.FOrdEqual => Boolean(F(0) == F(1)),
             SpirvOp.FOrdLessThan => Boolean(F(0) < F(1)),
             SpirvOp.FOrdGreaterThan => Boolean(F(0) > F(1)),
@@ -84,9 +100,9 @@ internal sealed class RayExpressionEvaluator
 
     private static bool IsExpression(SpirvOp opcode) => opcode is
         SpirvOp.Constant or SpirvOp.ConstantTrue or SpirvOp.ConstantFalse or SpirvOp.Bitcast or
-        SpirvOp.Select or SpirvOp.IAdd or SpirvOp.BitwiseAnd or SpirvOp.ShiftLeftLogical or
+        SpirvOp.Select or SpirvOp.IAdd or SpirvOp.BitwiseAnd or SpirvOp.BitwiseOr or SpirvOp.BitwiseXor or SpirvOp.ShiftLeftLogical or
         SpirvOp.ShiftRightLogical or SpirvOp.FAdd or SpirvOp.FSub or SpirvOp.FMul or SpirvOp.FNegate or
-        SpirvOp.IsNan or SpirvOp.IEqual or SpirvOp.INotEqual or SpirvOp.FOrdEqual or
+        SpirvOp.IsNan or SpirvOp.IEqual or SpirvOp.INotEqual or SpirvOp.ULessThanEqual or SpirvOp.FOrdEqual or
         SpirvOp.FOrdLessThan or SpirvOp.FOrdGreaterThan or SpirvOp.FOrdLessThanEqual or
         SpirvOp.FOrdGreaterThanEqual or SpirvOp.LogicalAnd or SpirvOp.LogicalOr or
         SpirvOp.LogicalNot or SpirvOp.LogicalNotEqual or SpirvOp.ExtInst;

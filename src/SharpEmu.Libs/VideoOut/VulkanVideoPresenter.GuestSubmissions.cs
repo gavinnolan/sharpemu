@@ -45,6 +45,10 @@ internal static unsafe partial class VulkanVideoPresenter
         private static readonly long BatchGraceTicks = System.Diagnostics.Stopwatch.Frequency * 3 / 1000;
         internal int _batchDrawCount;
         internal long _batchOpenedAt;
+        // The batch holds a BVH traversal dispatch. Such a dispatch can take hundreds of milliseconds here (the node tests
+        // run as shader code), and Windows resets the device when one submission holds the GPU past its timeout (2 s), so
+        // the batch is submitted after the command item that recorded it: a submission holds at most one traversal.
+        internal bool _batchHoldsRayTracing;
 
         private bool ProducerActive => _commandThread is { IsAlive: true } thread && (thread.HasWork || _commandStream.HasPending);
 
@@ -118,6 +122,7 @@ internal static unsafe partial class VulkanVideoPresenter
             }
 
             using var profile = RenderPhaseProfile.Measure(RenderPhaseProfile.Phase.QueueSubmit);
+            _batchHoldsRayTracing = false;
             var tick = deferSubmit ? _scheduler.FlushDeferred([]) : _scheduler.Flush();
             _bufferCache?.OnBatchSubmitted();
             return tick;

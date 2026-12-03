@@ -296,6 +296,8 @@ internal sealed partial class RenderRecorder
             }
 
             _host.EndCheckedDispatch();
+            if (input.TracesRays)
+                _host.NoteRayTracingDispatch();
             chain.Commit(_host.TryDeferShaderAccessBarrier(), _host.DeferredBarrierPromotions);
             _host.EndComputeImageSnapshot(imageSnapshot, bindings);
             if (record.IndirectArgumentsAddress == 0 && computeProgram.KnownWrite is { } known)
@@ -411,6 +413,8 @@ internal sealed partial class RenderRecorder
         var (groupsX, groupsY, groupsZ) = PhysicalGroups(input, record);
         _host.Dispatch(groupsX, groupsY, groupsZ);
         _host.EndCheckedDispatch();
+        if (input.TracesRays)
+            _host.NoteRayTracingDispatch();
         chain.Commit(_host.TryDeferShaderAccessBarrier(), _host.DeferredBarrierPromotions);
         if (computeProgram.KnownWrite is { } known)
         {

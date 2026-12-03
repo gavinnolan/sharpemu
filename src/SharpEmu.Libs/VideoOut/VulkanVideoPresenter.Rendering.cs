@@ -1845,6 +1845,13 @@ internal static unsafe partial class VulkanVideoPresenter
 
         public void EndCheckedDispatch() => CurrentRecording().ExitCheckedWindow();
 
+        // A worker's slice is submitted with its own commands; the presenter's batch is submitted after this item.
+        public void NoteRayTracingDispatch()
+        {
+            if (!_worker)
+                _presenter._batchHoldsRayTracing = true;
+        }
+
         public long DeferredBarrierPromotions => CurrentRecording().DeferredPromotions;
 
         // Clears the bound targets on the GPU in place of the draw; the store owns the result.

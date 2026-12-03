@@ -305,6 +305,11 @@ public interface IRenderHost
     {
     }
 
+    // The dispatch just recorded traverses a BVH (ComputeInputInfo.TracesRays).
+    void NoteRayTracingDispatch()
+    {
+    }
+
     long DeferredBarrierPromotions => 0;
 
     void NoteKnownGpuContents(ulong address, ReadOnlySpan<uint> words)

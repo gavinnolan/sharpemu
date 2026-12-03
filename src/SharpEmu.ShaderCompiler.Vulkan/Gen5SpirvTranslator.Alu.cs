@@ -2902,110 +2902,39 @@ public static partial class Gen5SpirvTranslator
             var opcode = instruction.Opcode;
             if (opcode is "VCmpClassF32" or "VCmpxClassF32")
             {
-                var source = GetFloatSource(instruction, 0);
-                var raw = GetRawSource(instruction, 0);
+                // The class of src0 as its input modifiers leave it: ABS clears and NEG flips the sign bit (F0BF tests
+                // -|t| against the negative classes, a finiteness test of the hit distance). Read from the bits, so no
+                // float operation canonicalizes or flushes the value first.
+                var bits = ModifiedFloatBits(instruction, 0);
                 var mask = GetRawSource(instruction, 1);
-                var negative = IsNotZero(BitwiseAnd(raw, UInt(0x8000_0000)));
-                var positive = _module.AddInstruction(
-                    SpirvOp.LogicalNot,
-                    _boolType,
-                    negative);
-                var nan = _module.AddInstruction(SpirvOp.IsNan, _boolType, source);
-                var infinity =
-                    _module.AddInstruction(SpirvOp.IsInf, _boolType, source);
-                var zero = _module.AddInstruction(
-                    SpirvOp.FOrdEqual,
-                    _boolType,
-                    source,
-                    Float(0));
-                var absolute = Ext(4, _floatType, source);
-                var nonzero = _module.AddInstruction(
-                    SpirvOp.FOrdGreaterThan,
-                    _boolType,
-                    absolute,
-                    Float(0));
-                var belowNormal = _module.AddInstruction(
-                    SpirvOp.FOrdLessThan,
-                    _boolType,
-                    absolute,
-                    Bitcast(_floatType, UInt(0x0080_0000)));
-                var subnormal = _module.AddInstruction(
-                    SpirvOp.LogicalAnd,
-                    _boolType,
-                    nonzero,
-                    belowNormal);
-                var special = _module.AddInstruction(
-                    SpirvOp.LogicalOr,
-                    _boolType,
-                    nan,
-                    _module.AddInstruction(
-                        SpirvOp.LogicalOr,
-                        _boolType,
-                        infinity,
-                        _module.AddInstruction(
-                            SpirvOp.LogicalOr,
-                            _boolType,
-                            zero,
-                            subnormal)));
-                var normal = _module.AddInstruction(
-                    SpirvOp.LogicalNot,
-                    _boolType,
-                    special);
+                var negative = IsNotZero(BitwiseAnd(bits, UInt(0x8000_0000)));
+                var positive = LogicalNot(negative);
+                var exponent = BitwiseAnd(bits, UInt(0x7F80_0000));
+                var mantissaZero = Equal(BitwiseAnd(bits, UInt(0x007F_FFFF)), 0);
+                var exponentMax = Equal(exponent, 0x7F80_0000);
+                var exponentZero = Equal(exponent, 0);
+                var nan = LogicalAnd(exponentMax, LogicalNot(mantissaZero));
+                var quiet = IsNotZero(BitwiseAnd(bits, UInt(0x0040_0000)));
+                var signalingNan = LogicalAnd(nan, LogicalNot(quiet));
+                var quietNan = LogicalAnd(nan, quiet);
+                var infinity = LogicalAnd(exponentMax, mantissaZero);
+                var zero = LogicalAnd(exponentZero, mantissaZero);
+                var subnormal = LogicalAnd(exponentZero, LogicalNot(mantissaZero));
+                var normal = LogicalNot(LogicalOr(exponentMax, exponentZero));
 
-                uint MaskedClass(uint bits, uint value)
-                {
-                    var enabled = IsNotZero(BitwiseAnd(mask, UInt(bits)));
-                    return _module.AddInstruction(
-                        SpirvOp.LogicalAnd,
-                        _boolType,
-                        enabled,
-                        value);
-                }
+                uint MaskedClass(uint classBit, uint value) =>
+                    LogicalAnd(IsNotZero(BitwiseAnd(mask, UInt(classBit))), value);
 
-                uint SignedClass(uint negativeBit, uint positiveBit, uint value)
-                {
-                    var negativeClass = MaskedClass(
-                        negativeBit,
-                        _module.AddInstruction(
-                            SpirvOp.LogicalAnd,
-                            _boolType,
-                            negative,
-                            value));
-                    var positiveClass = MaskedClass(
-                        positiveBit,
-                        _module.AddInstruction(
-                            SpirvOp.LogicalAnd,
-                            _boolType,
-                            positive,
-                            value));
-                    return _module.AddInstruction(
-                        SpirvOp.LogicalOr,
-                        _boolType,
-                        negativeClass,
-                        positiveClass);
-                }
+                uint SignedClass(uint negativeBit, uint positiveBit, uint value) =>
+                    LogicalOr(
+                        MaskedClass(negativeBit, LogicalAnd(negative, value)),
+                        MaskedClass(positiveBit, LogicalAnd(positive, value)));
 
-                condition = MaskedClass(0x003, nan);
-                condition = _module.AddInstruction(
-                    SpirvOp.LogicalOr,
-                    _boolType,
-                    condition,
-                    SignedClass(0x004, 0x200, infinity));
-                condition = _module.AddInstruction(
-                    SpirvOp.LogicalOr,
-                    _boolType,
-                    condition,
-                    SignedClass(0x008, 0x100, normal));
-                condition = _module.AddInstruction(
-                    SpirvOp.LogicalOr,
-                    _boolType,
-                    condition,
-                    SignedClass(0x010, 0x080, subnormal));
-                condition = _module.AddInstruction(
-                    SpirvOp.LogicalOr,
-                    _boolType,
-                    condition,
-                    SignedClass(0x020, 0x040, zero));
+                condition = LogicalOr(MaskedClass(0x001, signalingNan), MaskedClass(0x002, quietNan));
+                condition = LogicalOr(condition, SignedClass(0x004, 0x200, infinity));
+                condition = LogicalOr(condition, SignedClass(0x008, 0x100, normal));
+                condition = LogicalOr(condition, SignedClass(0x010, 0x080, subnormal));
+                condition = LogicalOr(condition, SignedClass(0x020, 0x040, zero));
             }
             else if (opcode is
                      "VCmpFF32" or "VCmpxFF32" or
@@ -5181,24 +5110,7 @@ public static partial class Gen5SpirvTranslator
                         applySdwaIntegerModifiers: false));
             }
 
-            uint absoluteMask = 0;
-            uint negateMask = 0;
-            switch (instruction.Control)
-            {
-                case Gen5Vop3Control control:
-                    absoluteMask = control.AbsoluteMask;
-                    negateMask = control.NegateMask;
-                    break;
-                case Gen5SdwaControl control:
-                    absoluteMask = control.AbsoluteMask;
-                    negateMask = control.NegateMask;
-                    break;
-                case Gen5DppControl control:
-                    absoluteMask = control.AbsoluteMask;
-                    negateMask = control.NegateMask;
-                    break;
-            }
-
+            var (absoluteMask, negateMask) = FloatInputModifiers(instruction);
             if ((absoluteMask & (1u << sourceIndex)) != 0)
             {
                 value = Ext(4, _floatType, value);
@@ -5211,6 +5123,34 @@ public static partial class Gen5SpirvTranslator
 
             return value;
         }
+
+        // A 32-bit float operand's bits after its input modifiers, as bit operations: ABS clears the sign bit and NEG
+        // flips it, whatever the value (NaN and denormal bits pass unchanged).
+        private uint ModifiedFloatBits(Gen5ShaderInstruction instruction, int sourceIndex)
+        {
+            var bits = GetRawSource(instruction, sourceIndex, applySdwaIntegerModifiers: false);
+            var (absoluteMask, negateMask) = FloatInputModifiers(instruction);
+            if ((absoluteMask & (1u << sourceIndex)) != 0)
+            {
+                bits = BitwiseAnd(bits, UInt(0x7FFF_FFFF));
+            }
+
+            if ((negateMask & (1u << sourceIndex)) != 0)
+            {
+                bits = BitwiseXor(bits, UInt(0x8000_0000));
+            }
+
+            return bits;
+        }
+
+        internal static (uint Absolute, uint Negate) FloatInputModifiers(Gen5ShaderInstruction instruction) =>
+            instruction.Control switch
+            {
+                Gen5Vop3Control control => (control.AbsoluteMask, control.NegateMask),
+                Gen5SdwaControl control => (control.AbsoluteMask, control.NegateMask),
+                Gen5DppControl control => (control.AbsoluteMask, control.NegateMask),
+                _ => (0u, 0u),
+            };
 
         private uint GetRawSource64(
             Gen5ShaderInstruction instruction,

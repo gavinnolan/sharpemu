@@ -1129,6 +1129,71 @@ public sealed class DeviceAddressShaderTests(HeadlessVulkanFixture fixture, ITes
         run.Finish(output, nameof(RayIntersect_ABvhBasedAtZero_ReadsTheNodeItsPointerAddresses));
     }
 
+    // User nodes (types 6 and 7) return no children. GTA VI skips an instance by testing pointer 30 (type 6) against the
+    // top-level structure, whose 64-byte unit there (zeros, 0xA in the last dword) comes just before its root box: taken for
+    // that root, the test sent the traversal back to the top and the ray never finished.
+    [Theory]
+    [InlineData(6u)]
+    [InlineData(7u)]
+    public void RayIntersect_AUserNode_ReturnsNoChildren(uint type)
+    {
+        var vulkan = fixture.Vulkan;
+        if (!GatePrerequisites.Ready(vulkan, shaderInt64: true))
+        {
+            return;
+        }
+
+        const int RootOffset = 0xC0;
+        uint[] children = [0x2165, 0x10A5, 0x845, 0x855];
+        float[][] bounds =
+        [
+            [0, 0, 5, 2, 2, 6],
+            [5, 5, 5, 6, 6, 6],
+            [0, 0, 2, 2, 2, 3],
+            [5, 5, 2, 6, 6, 3],
+        ];
+        var page = new byte[(int)PageSize];
+        WriteWord(page, RootOffset + 60, 0xA);
+        for (var child = 0; child < 4; child++)
+        {
+            WriteWord(page, RootOffset + 64 + child * 4, children[child]);
+            for (var bound = 0; bound < 6; bound++)
+                WriteWord(page, RootOffset + 64 + 16 + (child * 6 + bound) * 4, BitConverter.SingleToUInt32Bits(bounds[child][bound]));
+        }
+
+        // The ray starts at (1, 1, -10) and runs along +z (1e30 stands in for the inverse direction's infinities).
+        float[] ray = [1000f, 1f, 1f, -10f, 0f, 0f, 1f, 1e30f, 1e30f, 1f];
+        var instructions = new List<Gen5ShaderInstruction>
+        {
+            MoveVector(0, OffsetRegister, 0),
+            GlobalMemory(8, "GlobalLoadDword", AddressLow, OffsetRegister, 20, 20),
+            MoveVector(16, 0, (uint)((GuestBase + RootOffset) >> 3) | type),
+        };
+        for (var index = 0; index < ray.Length; index++)
+        {
+            instructions.Add(MoveVector((uint)(24 + index * 8), (uint)(1 + index), BitConverter.SingleToUInt32Bits(ray[index])));
+        }
+
+        // A base of zero with box sorting, every node index valid and the BVH type in bits [127:124].
+        instructions.Add(MoveScalar(104, 8, 0));
+        instructions.Add(MoveScalar(112, 9, 0x8000_0000));
+        instructions.Add(MoveScalar(120, 10, uint.MaxValue));
+        instructions.Add(MoveScalar(128, 11, 0x8000_03FFu));
+        instructions.Add(RayIntersect(136));
+        instructions.Add(MoveVector(144, 11, 0));
+        instructions.Add(BufferAccess(152, "BufferStoreDwordx4", ResultRegister, 0, 4, vectorData: 12, offsetEnabled: true, vectorAddress: 11));
+        instructions.Add(EndProgram(160));
+        var run = new Run(vulkan, Program([.. instructions]));
+        run.MapPage(GuestBase, page);
+        run.Dispatch(GuestBase);
+        for (var index = 0u; index < 4; index++)
+        {
+            Assert.Equal(uint.MaxValue, run.ResultWord(index * 4));
+        }
+
+        run.Finish(output, nameof(RayIntersect_AUserNode_ReturnsNoChildren));
+    }
+
     // A float32 box node takes two 64-byte units. In the last unit of a page its second unit, with the bounds of
     // children 2 and 3, is on the next page, which can be another buffer; each unit is resolved on its own. With
     // either page missing the node is not tested: every result dword is invalid.

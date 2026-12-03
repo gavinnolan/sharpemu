@@ -370,6 +370,8 @@ public sealed class ComputeInputInfo
     public bool NeedsLocalDataShareBarriers { get; init; }
     public int WorkgroupRegister { get; init; }
     public ShaderStageResources Stage { get; set; }
+    // The program traverses a BVH (ImageBvh*IntersectRay): its dispatches can hold the GPU for hundreds of milliseconds.
+    public bool TracesRays { get; set; }
 }
 
 // The four buffer resource words as the guest writes them.

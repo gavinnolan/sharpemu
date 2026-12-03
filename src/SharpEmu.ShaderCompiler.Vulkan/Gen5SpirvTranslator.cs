@@ -19,8 +19,38 @@ public static partial class Gen5SpirvTranslator
     // Zero for a program that uses none of them, which leaves its cache key as it was.
     // Relative moves, revision 1: waterfall loops become per-lane moves (Gen5WaterfallRelativeMoves) and bounded moves
     // select among their few registers whatever the program's other relative moves.
+    // Class compares, revision 2: V_CMP_CLASS tests src0's sign after VOP3/DPP ABS/NEG (it took the sign of the unmodified
+    // bits; SDWA ones were already applied) and tells signaling from quiet NaN; only the compares that change count.
+    // BVH node tests, revision 128: a node loads as 16-byte rows and a child box inverted on any axis is empty.
     public static int TranslationRevision(Gen5ShaderProgram program) =>
-        program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal)) ? 1 : 0;
+        (program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal)) ? 1 : 0) |
+        (program.Instructions.Any(ClassCompareChanged) ? 2 : 0) |
+        (program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("ImageBvh", StringComparison.Ordinal)) ? 128 : 0);
+
+    // A class compare with a VOP3/DPP modifier on src0, or with a mask that is not a constant naming both NaN classes or neither.
+    private static bool ClassCompareChanged(Gen5ShaderInstruction instruction)
+    {
+        if (instruction.Opcode is not ("VCmpClassF32" or "VCmpxClassF32") || instruction.Sources.Count < 2)
+        {
+            return false;
+        }
+
+        var (absolute, negate) = CompilationContext.FloatInputModifiers(instruction);
+        if (instruction.Control is not Gen5SdwaControl && ((absolute | negate) & 1) != 0)
+        {
+            return true;
+        }
+
+        var mask = instruction.Sources[1];
+        uint? constant = mask.Kind switch
+        {
+            Gen5OperandKind.LiteralConstant => mask.Value,
+            Gen5OperandKind.EncodedConstant when mask.Value is >= 128 and <= 192 => mask.Value - 128,
+            Gen5OperandKind.EncodedConstant when mask.Value is >= 193 and <= 208 => unchecked((uint)-(int)(mask.Value - 192)),
+            _ => null,
+        };
+        return constant is not { } bits || (bits & 3) is 1 or 2;
+    }
 
     private const uint VectorRegisterCount = 512;
     private const uint LdsDwordCount = 8192;

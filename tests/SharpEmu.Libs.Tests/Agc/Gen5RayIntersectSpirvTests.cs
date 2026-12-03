@@ -230,6 +230,30 @@ public sealed class Gen5RayIntersectSpirvTests
         Assert.Equal(uint.MaxValue, evaluator.Read("rayBox32Output0"));
     }
 
+    // A child whose stored minimum exceeds its maximum on an axis is empty, also when both bounds are denormals the slab
+    // arithmetic loses against the origin (a PS5 two-child node's filler slot: pointer bits as bounds).
+    [Theory]
+    [InlineData(0x0000_0BD8u, 0x0000_001Eu, false)]
+    [InlineData(0x0000_001Eu, 0x0000_0BD8u, true)]
+    [InlineData(0x8000_0000u, 0x0000_0000u, true)]
+    public void BoxInvertedOnAnAxisIsEmpty(uint minimumBits, uint maximumBits, bool hit)
+    {
+        var evaluator = Boxes(false);
+        evaluator.SetFloat("rayExtent", 10f);
+        evaluator.Set("rayBoxSort", 0);
+        for (var axis = 0; axis < 3; axis++)
+            evaluator.SetFloat($"rayOrigin{axis}", axis == 0 ? -1f : 0f);
+        evaluator.SetFloat("rayInverseDirection1", 1e30f);
+        evaluator.SetFloat("rayInverseDirection2", 1e30f);
+        evaluator.Set("rayBox32Child0Min0", minimumBits);
+        evaluator.Set("rayBox32Child0Max0", maximumBits);
+        evaluator.SetFloat("rayBox32Child0Min1", -1f);
+        evaluator.SetFloat("rayBox32Child0Max1", 1f);
+        evaluator.SetFloat("rayBox32Child0Min2", -1f);
+        evaluator.SetFloat("rayBox32Child0Max2", 1f);
+        Assert.Equal(hit ? 8u : uint.MaxValue, evaluator.Read("rayBox32Output0"));
+    }
+
     private static RayExpressionEvaluator Boxes(bool half)
     {
         var evaluator = new RayExpressionEvaluator(NumericalModule.Value);

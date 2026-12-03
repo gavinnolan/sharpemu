@@ -171,8 +171,7 @@ public static partial class Gen5SpirvTranslator
             var valid = LogicalAnd(present, inRange);
             var isTriangle = LogicalAnd(valid, _module.AddInstruction(SpirvOp.ULessThanEqual, _boolType, nodeType, UInt(LastTriangleNodeType)));
             var isBox16 = LogicalAnd(valid, _module.AddInstruction(SpirvOp.IEqual, _boolType, nodeType, UInt(NodeTypeBoxFloat16)));
-            var isBox32 = LogicalAnd(LogicalAnd(present, wideInRange),
-                _module.AddInstruction(SpirvOp.IEqual, _boolType, nodeType, UInt(NodeTypeBoxFloat32)));
+            var isBox32 = LogicalAnd(LogicalAnd(present, wideInRange), fullBox);
 
             // User nodes and out-of-range nodes do not load node memory.
             foreach (var variable in result)
@@ -185,7 +184,7 @@ public static partial class Gen5SpirvTranslator
                 var (pointer, mapped) = ResolveDeviceAddress(nodeAddress);
                 EmitConditional(mapped, () =>
                 {
-                    var values = EmitRayTriangle(new RayNode(pointer, pointer), nodeType, barycentrics, origin, direction);
+                    var values = EmitRayTriangle(LoadRayNode(pointer, pointer, 16), nodeType, barycentrics, origin, direction);
                     for (var component = 0; component < values.Length; component++)
                         Store(result[component], values[component]);
                 });
@@ -202,7 +201,8 @@ public static partial class Gen5SpirvTranslator
                 }
                 EmitConditional(mapped, () =>
                 {
-                    var children = EmitRayBoxes(new RayNode(first, second), fp16, boxGrow, boxSort, extent, origin, inverseDirection);
+                    var children = EmitRayBoxes(LoadRayNode(first, second, fp16 ? 16u : 28u), fp16, boxGrow, boxSort, extent, origin,
+                        inverseDirection);
                     for (var component = 0; component < children.Length; component++)
                         Store(result[component], children[component]);
                 });
@@ -244,11 +244,26 @@ public static partial class Gen5SpirvTranslator
         // A node's 64-byte units, each resolved once through the page table. A unit is 64-byte aligned and a page is
         // larger, so one resolution covers every dword of the unit; a float32 box node has a second unit, which can be
         // on the next page. The caller loads only when both are mapped.
-        private readonly record struct RayNode(uint First, uint Second);
+        // A node's 16-byte rows, all loaded where its test starts: four per 64-byte unit, the first unit's rows, then the
+        // second's. Node units are 64-byte aligned, so each row load is 16-byte aligned.
+        private readonly record struct RayNode(uint[] Rows);
+
+        private RayNode LoadRayNode(uint first, uint second, uint dwords)
+        {
+            var rowPointer = _module.TypePointer(SpirvStorageClass.PhysicalStorageBuffer, _uvec4Type);
+            var rows = new uint[(dwords + 3) / 4];
+            for (var row = 0; row < rows.Length; row++)
+            {
+                var address = IAdd64(row < 4 ? first : second, ULong((ulong)(row % 4) * 16));
+                rows[row] = _module.AddInstruction(SpirvOp.Load, _uvec4Type,
+                    _module.AddInstruction(SpirvOp.ConvertUToPtr, rowPointer, address), 2u, 16u);
+            }
+
+            return new RayNode(rows);
+        }
 
         private uint LoadNodeDword(RayNode node, uint dword) =>
-            _module.AddInstruction(SpirvOp.Load, _uintType,
-                DeviceWordPointer(IAdd64(dword < 16 ? node.First : node.Second, ULong(dword % 16 * 4ul))), 2u, 4u);
+            _module.AddInstruction(SpirvOp.CompositeExtract, _uintType, node.Rows[dword / 4], dword % 4);
 
         private uint LoadNodeFloat(RayNode node, uint dword) =>
             Bitcast(_floatType, LoadNodeDword(node, dword));
@@ -396,10 +411,13 @@ public static partial class Gen5SpirvTranslator
                 _module.AddName(pointer, $"{label}Child{child}");
                 var enter = Float(float.NegativeInfinity);
                 var leave = Float(float.PositiveInfinity);
+                var ordered = _module.ConstantBool(true);
                 for (var axis = 0u; axis < 3; axis++)
                 {
                     var min = BoxBound(nodeAddress, fp16, child, axis);
                     var max = BoxBound(nodeAddress, fp16, child, axis + 3);
+                    ordered = LogicalAnd(ordered, _module.AddInstruction(SpirvOp.ULessThanEqual, _boolType,
+                        OrderedFloatBits(min), OrderedFloatBits(max)));
                     _module.AddName(min, $"{label}Child{child}Min{axis}");
                     _module.AddName(max, $"{label}Child{child}Max{axis}");
                     var planeMin = FMul(FSub(min, origin[(int)axis]), inverseDirection[(int)axis]);
@@ -418,7 +436,7 @@ public static partial class Gen5SpirvTranslator
                 // Normalize negative zero before adding ULPs and saturate at infinity.
                 var exitBits = Bitcast(_uintType, SelectF(FCompare(SpirvOp.FOrdEqual, leave, zero), zero, leave));
                 var grownExit = Bitcast(_floatType, Ext(38, _uintType, IAdd(exitBits, boxGrow), UInt(0x7F80_0000)));
-                var hit = LogicalAnd(LogicalNot(nan), LogicalAnd(
+                var hit = LogicalAnd(LogicalAnd(ordered, LogicalNot(nan)), LogicalAnd(
                     FCompare(SpirvOp.FOrdGreaterThanEqual, leave, zero), LogicalAnd(
                         FCompare(SpirvOp.FOrdLessThan, enter, extent),
                         FCompare(SpirvOp.FOrdLessThanEqual, enter, grownExit))));
@@ -442,6 +460,19 @@ public static partial class Gen5SpirvTranslator
                 _module.AddName(children[child], $"{label}Output{child}");
             }
             return children;
+        }
+
+        // A float's bits as an unsigned key in the float order (zeros equal): a box is empty when a minimum's key exceeds its
+        // maximum's, compared as stored, so a denormal bound counts where float arithmetic may flush it. PS5 BVHs end a node of
+        // two children with two slots that point at the structure's root unit (type 6) over the next node's bytes; the first
+        // child pointer's bits are the first slot's minimum x and the 30 of the root pointer its maximum, so the slot is empty
+        // although its slab interval, the denormals lost against the origin, has no width.
+        private uint OrderedFloatBits(uint value)
+        {
+            var bits = Bitcast(_uintType, value);
+            bits = SelectU(_module.AddInstruction(SpirvOp.IEqual, _boolType, bits, UInt(0x8000_0000)), UInt(0), bits);
+            var negative = IsNotZero(BitwiseAnd(bits, UInt(0x8000_0000)));
+            return SelectU(negative, BitwiseXor(bits, UInt(0xFFFF_FFFF)), BitwiseOr(bits, UInt(0x8000_0000)));
         }
 
         // Bound 0-2 is the minimum, 3-5 the maximum of one child box.

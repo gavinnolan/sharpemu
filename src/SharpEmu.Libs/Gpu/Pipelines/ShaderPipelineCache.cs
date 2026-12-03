@@ -1135,7 +1135,8 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
                 SameUserScalars(previousRegisters.UserScalars, compute.UserScalars, compute.UserScalarCount) && _programs.Revalidate(previous.Input.Stage))
             {
                 _computeKept.Increment();
-                return WithPrediction(previous, kept.Kernel, kept.Source, kept.SystemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect);
+                return NoteRayTracing(WithPrediction(previous, kept.Kernel, kept.Source, kept.SystemRegisters, compute, dimensionX, dimensionY, dimensionZ,
+                    indirect), kept.TracesRays);
             }
 
             if (kept.Entry is { } entry && !kept.RecheckDue && ++kept.Rebinds % IdentityRecheckPeriod != 0)
@@ -1147,7 +1148,8 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
                     ? TakeComputeTicket(tickets, ticket, kept, entry, compute, dispatchInitiator, dimensionX, dimensionY, dimensionZ)
                     : RebindComputeProgram(kept, entry, compute, dispatchInitiator, dimensionX, dimensionY, dimensionZ);
                 KeepComputeProgram(kept, rebound, compute, dimensionX, dimensionY, dimensionZ);
-                return WithPrediction(rebound, kept.Kernel, kept.Source, kept.SystemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect);
+                return NoteRayTracing(WithPrediction(rebound, kept.Kernel, kept.Source, kept.SystemRegisters, compute, dimensionX, dimensionY, dimensionZ,
+                    indirect), kept.TracesRays);
             }
         }
 
@@ -1171,9 +1173,11 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         kept.RecheckDue = false;
         kept.SystemRegisters = systemRegisters;
         kept.Kernel = decoded is not null && program.Available && !program.Consumed ? KernelFor(decoded) : null;
+        kept.TracesRays = decoded is not null && TracesRays(decoded, out _);
         kept.Entry = program.Available && !program.Consumed && source is not null ? ShaderProgramCache.LastEntry : null;
         KeepComputeProgram(kept, program, compute, dimensionX, dimensionY, dimensionZ);
-        return WithPrediction(program, kept.Kernel, source, systemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect);
+        return NoteRayTracing(WithPrediction(program, kept.Kernel, source, systemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect),
+            kept.TracesRays);
     }
 
     private static void KeepComputeProgram(KeptComputeProgram kept, ComputeProgram program, ComputeStageRegisters compute, uint dimensionX, uint dimensionY, uint dimensionZ)
@@ -1462,7 +1466,30 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         var program = ResolveComputeProgram(compute, dispatchInitiator, dimensionX, dimensionY, dimensionZ, gpuThreadCounts: false, out var source,
             out var systemRegisters, out var decoded);
         var kernel = decoded is not null && program.Available && !program.Consumed ? KernelFor(decoded) : null;
-        return WithPrediction(program, kernel, source, systemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect: false);
+        return NoteRayTracing(WithPrediction(program, kernel, source, systemRegisters, compute, dimensionX, dimensionY, dimensionZ, indirect: false),
+            decoded is not null && TracesRays(decoded, out _));
+    }
+
+    private bool TracesRays(Gen5ShaderProgram program, out bool first)
+    {
+        lock (_rayTracingComputePrograms)
+        {
+            first = !_rayTracingComputePrograms.TryGetValue(program, out var tracesRays);
+            if (first)
+            {
+                tracesRays = program.Instructions.Any(instruction => instruction.Opcode is "ImageBvhIntersectRay" or "ImageBvh64IntersectRay");
+                _rayTracingComputePrograms.Add(program, tracesRays);
+            }
+
+            return tracesRays;
+        }
+    }
+
+    private static ComputeProgram NoteRayTracing(ComputeProgram program, bool tracesRays)
+    {
+        if (tracesRays && program.Available)
+            program.Input.TracesRays = true;
+        return program;
     }
 
     private ComputeProgram ResolveComputeProgram(ComputeStageRegisters compute, uint dispatchInitiator, uint dimensionX, uint dimensionY, uint dimensionZ,
@@ -1476,22 +1503,13 @@ internal sealed partial class ShaderPipelineCache : IShaderPipelineProvider
         resolvedSource = source;
         resolvedSystemRegisters = systemRegisters;
         decoded = program;
-        if (_skipRayTracing)
+        if (_skipRayTracing && TracesRays(program, out var first))
         {
-            lock (_rayTracingComputePrograms)
-            {
-                if (!_rayTracingComputePrograms.TryGetValue(program, out var usesRayTracing))
-                {
-                    usesRayTracing = program.Instructions.Any(instruction =>
-                        instruction.Opcode is "ImageBvhIntersectRay" or "ImageBvh64IntersectRay");
-                    _rayTracingComputePrograms.Add(program, usesRayTracing);
-                    if (usesRayTracing)
-                        Console.Error.WriteLine($"[GPU][WARN][RAY_TRACING_SKIPPED] Compute dispatch skipped: hash=0x{source.Hash:X16}. " +
-                            "The shader contains BVH ray-intersection instructions. Ray-traced effects can be missing or incorrect. " +
-                            "Set SHARPEMU_SKIP_RT=0 before launch to disable this skip.");
-                }
-                if (usesRayTracing) return new ComputeProgram { Available = false };
-            }
+            if (first)
+                Console.Error.WriteLine($"[GPU][WARN][RAY_TRACING_SKIPPED] Compute dispatch skipped: hash=0x{source.Hash:X16}. " +
+                    "The shader contains BVH ray-intersection instructions. Ray-traced effects can be missing or incorrect. " +
+                    "Set SHARPEMU_SKIP_RT=0 before launch to disable this skip.");
+            return new ComputeProgram { Available = false };
         }
         var input = ComputeStageInputResolver.Resolve(compute, source.Registered, dispatchInitiator, !_host.ComputeWave64Supported, dimensionX, dimensionY, dimensionZ,
             gpuThreadCounts);
@@ -2135,6 +2153,7 @@ internal sealed class KeptComputeProgram
     public Gen5ComputeSystemRegisters SystemRegisters;
     public ProgramSourceEntry? Entry;
     public ShaderPipelineCache.KernelDemand? Kernel;
+    public bool TracesRays;
     public long Rebinds;
     // The identity recheck turn came while one of the program's dispatches was deferred: its next dispatch on the command
     // thread resolves it from scratch.

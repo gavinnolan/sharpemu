@@ -553,6 +553,12 @@ internal static unsafe partial class VulkanVideoPresenter
 
         private void RunRelayBetweenCommandItems()
         {
+            if (_batchHoldsRayTracing)
+            {
+                using var flushScope = RenderPhaseProfile.MeasureDetail(RenderPhaseProfile.Phase.Flush);
+                FlushBatchedGuestCommands();
+            }
+
             _bufferCache.PumpEagerReadbacks();
             if (_relay.HasPendingCommands)
             {

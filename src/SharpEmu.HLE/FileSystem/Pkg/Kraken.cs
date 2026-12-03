@@ -26,6 +26,24 @@ internal static class Kraken
 
     private static readonly uint[] CodePrefixOrg = [0x0, 0x0, 0x2, 0x6, 0xE, 0x1E, 0x3E, 0x7E, 0xFE, 0x1FE, 0x2FE, 0x3FE];
 
+    // The fixed-size tables one Huffman stream or LZ table needs, per thread, cleared before each use so every decode
+    // starts from the zeroed arrays it used to allocate: a block decodes several streams, and these were most of its
+    // garbage. No decode nests another on the same thread.
+    private sealed class Scratch
+    {
+        public readonly uint[] Prefix = new uint[CodePrefixOrg.Length];
+        public readonly byte[] Syms = new byte[1280];
+        public readonly HuffLut Lut = new();
+        public readonly HuffLut Rev = new();
+        public readonly byte[] CodeLen = new byte[512 + 16];
+        public readonly uint[] U32s = new uint[512];
+    }
+
+    [ThreadStatic]
+    private static Scratch? _scratch;
+
+    private static Scratch ThreadScratch => _scratch ??= new Scratch();
+
     private static InvalidDataException Malformed() => new("Malformed Kraken data.");
 
     private static uint Shl(uint v, long n) => n is >= 0 and < 32 ? v << (int)n : 0;
@@ -342,7 +360,8 @@ internal static class Kraken
             }
         }
 
-        var u32s = new uint[512];
+        var u32s = ThreadScratch.U32s;
+        Array.Clear(u32s);
         if (u32Len > 0)
         {
             BitReader ra;
@@ -701,12 +720,21 @@ internal static class Kraken
     {
         public readonly byte[] Bits2Len = new byte[2048 + 16];
         public readonly byte[] Bits2Sym = new byte[2048 + 16];
+
+        public void Clear()
+        {
+            Array.Clear(Bits2Len);
+            Array.Clear(Bits2Sym);
+        }
     }
 
     private static bool DecodeHuff(ReadOnlySpan<byte> src, byte[] output, int typeDiv)
     {
-        var prefix = (uint[])CodePrefixOrg.Clone();
-        var syms = new byte[1280];
+        var scratch = ThreadScratch;
+        var prefix = scratch.Prefix;
+        CodePrefixOrg.CopyTo(prefix, 0);
+        var syms = scratch.Syms;
+        Array.Clear(syms);
         var bits = BitReader.Forward(src, 0, src.Length);
         int numSyms;
         if (bits.ReadBitNoRefill() == 0)
@@ -741,13 +769,15 @@ internal static class Kraken
         }
 
         var sp = (int)spLong;
-        var lut = new HuffLut();
+        var lut = scratch.Lut;
+        lut.Clear();
         if (!HuffMakeLut(prefix, lut, syms))
         {
             return false;
         }
 
-        var rev = new HuffLut();
+        var rev = scratch.Rev;
+        rev.Clear();
         for (var i = 0; i < 2048; i++)
         {
             var r = Reverse11((uint)i);
@@ -984,7 +1014,8 @@ internal static class Kraken
         var forcedBits = (int)bits.ReadBitsNoRefill(2);
         var numSymbols = (int)bits.ReadBitsNoRefill(8) + 1;
         var fluff = bits.ReadFluff(numSymbols);
-        var codeLen = new byte[512 + 16];
+        var codeLen = ThreadScratch.CodeLen;
+        Array.Clear(codeLen);
         var adj = (24 - bits.BitPos + 7) >> 3;
         var br2 = new BitReader2 { P = bits.P - adj, PEnd = bits.Bound, BitPos = (bits.BitPos - 24) & 7 };
         if (!DecodeGolombRiceLengths(bits.B, codeLen, numSymbols + fluff, ref br2))

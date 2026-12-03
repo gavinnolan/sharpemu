@@ -101,7 +101,11 @@ internal static class TranslationDiskCache
     private static readonly bool AddressInKey = Variables.Any(static variable => AddressSelectsTranslation(variable.Name));
     private static readonly object WriteLock = new();
     private const int LoggedMissBytes = 256 * 1024;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> MissParts = new();
+    // A key's parts until its TryTranslate, which describes them only for a miss it logs: describing them in Key serialized
+    // each program a second time on every lookup, hits included (GTA VI: ~250 MB of allocations a minute in gameplay).
+    private readonly record struct KeyParts(ProgramKey ProgramKey, uint UserDataBase, ResourceSpecialization Specialization,
+        uint PushDataCursor, ShaderCompileRequest Request);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, KeyParts> MissParts = new();
     private static volatile string? _folder;
     private static volatile string? _stamp;
     private static long _countedBytes = -1;
@@ -244,13 +248,7 @@ internal static class TranslationDiskCache
 
             var bytes = stream.GetBuffer().AsSpan(0, (int)stream.Length);
             var key = Convert.ToHexString(SHA256.HashData(bytes));
-            MissParts[key] = $"hash=0x{programKey.Hash:X16} static={Digest(programKey.StaticState)} udbase={userDataBase} " +
-                $"push={pushDataCursor} spec={Digest(JsonSerializer.Serialize(specialization, Json))} " +
-                $"program={Digest(request.Program)} " + string.Join(' ', RequestProperties.Select(property =>
-                {
-                    var value = property.GetValue(request);
-                    return $"{property.Name}={Digest(value is null ? "null" : JsonSerializer.Serialize(value, value.GetType(), Json))}";
-                }));
+            MissParts[key] = new KeyParts(programKey, userDataBase, specialization, pushDataCursor, request);
             return key;
         }
         catch (Exception error)
@@ -263,6 +261,18 @@ internal static class TranslationDiskCache
 
             return null;
         }
+    }
+
+    private static string Describe(in KeyParts parts)
+    {
+        var request = parts.Request;
+        return $"hash=0x{parts.ProgramKey.Hash:X16} static={Digest(parts.ProgramKey.StaticState)} udbase={parts.UserDataBase} " +
+            $"push={parts.PushDataCursor} spec={Digest(JsonSerializer.Serialize(parts.Specialization, Json))} " +
+            $"program={Digest(request.Program)} " + string.Join(' ', RequestProperties.Select(property =>
+            {
+                var value = property.GetValue(request);
+                return $"{property.Name}={Digest(value is null ? "null" : JsonSerializer.Serialize(value, value.GetType(), Json))}";
+            }));
     }
 
     private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..8];
@@ -327,14 +337,13 @@ internal static class TranslationDiskCache
         }
 
         var cached = TryLoad(key, compiler);
+        var described = MissParts.TryRemove(key, out var parts);
         if (cached is not null)
         {
             compiled = cached;
             error = string.Empty;
             return true;
         }
-
-        MissParts.TryRemove(key, out var parts);
         if (!compiler.TryCompileProgram(request, out compiled, out error) || compiled is null)
         {
             return false;
@@ -342,9 +351,9 @@ internal static class TranslationDiskCache
 
         // A large program translated again (not taken from disk): each key part's digest, so two sessions' lines for
         // one hash show which part differs.
-        if (compiled.Payload.Length >= LoggedMissBytes && parts is not null)
+        if (compiled.Payload.Length >= LoggedMissBytes && described)
         {
-            Console.Error.WriteLine($"[PERF][TRANSLATION_CACHE] miss spirv_bytes={compiled.Payload.Length} {parts}");
+            Console.Error.WriteLine($"[PERF][TRANSLATION_CACHE] miss spirv_bytes={compiled.Payload.Length} {Describe(parts)}");
         }
 
         Store(key, compiled);

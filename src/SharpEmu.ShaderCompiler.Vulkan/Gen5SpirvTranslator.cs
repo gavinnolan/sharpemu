@@ -21,11 +21,12 @@ public static partial class Gen5SpirvTranslator
     // select among their few registers whatever the program's other relative moves.
     // Class compares, revision 2: V_CMP_CLASS tests src0's sign after VOP3/DPP ABS/NEG (it took the sign of the unmodified
     // bits; SDWA ones were already applied) and tells signaling from quiet NaN; only the compares that change count.
-    // BVH node tests, revision 128: a node loads as 16-byte rows and a child box inverted on any axis is empty.
+    // BVH node tests, revision 128: a node loads as 16-byte rows and a child box inverted on any axis is empty; 256: the
+    // shared node test is inlined by the driver instead of called (384: no shared function, SHARPEMU_SHARED_RAY_INTERSECT=0).
     public static int TranslationRevision(Gen5ShaderProgram program) =>
         (program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("VMovrel", StringComparison.Ordinal)) ? 1 : 0) |
         (program.Instructions.Any(ClassCompareChanged) ? 2 : 0) |
-        (program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("ImageBvh", StringComparison.Ordinal)) ? 128 : 0);
+        (program.Instructions.Any(static instruction => instruction.Opcode.StartsWith("ImageBvh", StringComparison.Ordinal)) ? (CompilationContext.SharedRayIntersect ? 256 : 384) : 0);
 
     // A class compare with a VOP3/DPP modifier on src0, or with a mask that is not a constant naming both NaN classes or neither.
     private static bool ClassCompareChanged(Gen5ShaderInstruction instruction)

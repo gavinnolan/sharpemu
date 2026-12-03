@@ -166,6 +166,8 @@ internal static class TranslationDiskCache
         "SHARPEMU_DRAW_REPLAY" or "SHARPEMU_DISPATCH_REPLAY" or
         // Keyed per program below: only the programs it lists translate differently.
         "SHARPEMU_DIAG_LOOP_STEPS" or "SHARPEMU_DIAG_WAVE64_EMULATED_HASH" or "SHARPEMU_DIAG_INDEXED_VGPR_HASH" or "SHARPEMU_DIAG_STORE_DATA" or
+        // Reaches only the BVH programs, through their translation revision.
+        "SHARPEMU_SHARED_RAY_INTERSECT" or
         // Binding traces and frame captures never reach a translation either.
         "SHARPEMU_DIAG_BINDINGS_HASH" or "SHARPEMU_DIAG_SMALL_WRITES" or "SHARPEMU_DIAG_CLEAR_IMAGE_SHAPE" or "SHARPEMU_DIAG_CPU_READBACKS" or "SHARPEMU_DIAG_CLEAR_ON_SKIP" or "SHARPEMU_STDERR_SYNC" or "SHARPEMU_MAX_INFLIGHT_SUBMISSIONS" or "SHARPEMU_RENDERDOC" or "SHARPEMU_RENDERDOC_DLL" or
         "SHARPEMU_RENDERDOC_CAPTURE_TIMEOUT_SECONDS" or "SHARPEMU_RENDERDOC_WAIT" or

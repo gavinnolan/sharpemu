@@ -946,7 +946,9 @@ internal static unsafe partial class VulkanVideoPresenter
             var names = new List<string>();
             for (var index = 0; index < count; index++)
             {
-                if (SilkMarshal.PtrToString((nint)extensions[index]) is { } name)
+                // Fault reports and checkpoints change no translation or pipeline: enabling them keeps the caches.
+                if (SilkMarshal.PtrToString((nint)extensions[index]) is { } name &&
+                    name is not ("VK_EXT_device_fault" or "VK_NV_device_diagnostic_checkpoints"))
                 {
                     names.Add(name);
                 }

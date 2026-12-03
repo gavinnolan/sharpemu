@@ -48,9 +48,10 @@ public static partial class Gen5SpirvTranslator
         }
 
         // SHARPEMU_SHARED_RAY_INTERSECT (on by default; =0 turns it off): every BVH intersect of a program tests its node in
-        // one DontInline function instead of repeating the triangle and both box tests at each instruction. A ray-tracing
-        // world program holds dozens of these instructions; inline they were the largest part of its module and of the
-        // driver's compile time. Tests may set it.
+        // one function instead of repeating the triangle and both box tests at each instruction. A ray-tracing world program
+        // holds dozens of these instructions; repeated they were the largest part of its module. The function asks to be
+        // inlined: a real call per node test (DontInline) made GTA VI's traversal passes 2-10 times slower on an RTX 2060.
+        // Tests may set it.
         public static bool SharedRayIntersect { get; set; } =
             !string.Equals(Environment.GetEnvironmentVariable("SHARPEMU_SHARED_RAY_INTERSECT"), "0", StringComparison.Ordinal);
 
@@ -103,13 +104,13 @@ public static partial class Gen5SpirvTranslator
                 return;
             }
 
-            const uint dontInline = 2;
+            const uint inline = 1;
             var functionType = _module.TypeFunction(_rayIntersectResultType,
             [
                 _uintType, _ulongType, _uintType, _uintType, _uintType, _uintType, _floatType,
                 .. Enumerable.Repeat(_floatType, 9),
             ]);
-            _module.BeginFunction(_rayIntersectResultType, functionType, dontInline, _rayIntersectFunction);
+            _module.BeginFunction(_rayIntersectResultType, functionType, inline, _rayIntersectFunction);
             _module.AddName(_rayIntersectFunction, "rayIntersect");
             var nodeLow = _module.AddFunctionParameter(_uintType);
             var nodePointer = _module.AddFunctionParameter(_ulongType);

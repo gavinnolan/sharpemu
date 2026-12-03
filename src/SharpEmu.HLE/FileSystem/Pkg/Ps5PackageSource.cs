@@ -33,6 +33,13 @@ public sealed class Ps5PackageSource : IApp0Source
     private readonly LinkedList<CacheEntry> _lru = new();
     private long _cacheBytes;
 
+    // Buffers of blocks that left the cache with no reader copying from them, by size, for the next decodes: a block
+    // stays cached for seconds, so each fresh buffer would otherwise be long-lived garbage the collector copies or
+    // sweeps. At most SpareBytesLimit is kept.
+    private const long SpareBytesLimit = 64L << 20;
+    private readonly Dictionary<int, Stack<byte[]>> _spareBuffers = [];
+    private long _spareBytes;
+
     // End offset of the last read of each file, to tell a sequential reader from a random one.
     private readonly ConcurrentDictionary<int, ulong> _cursors = new();
     private int _readAheadInFlight;
@@ -69,6 +76,11 @@ public sealed class Ps5PackageSource : IApp0Source
         public byte[]? Data { get; set; }
 
         public LinkedListNode<CacheEntry>? LruNode { get; set; }
+
+        // Readers copying from Data, or waiting for it; a block evicted while one is gives its buffer up after the last.
+        public int Readers { get; set; }
+
+        public bool Evicted { get; set; }
 
         public TaskCompletionSource<byte[]> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -293,7 +305,15 @@ public sealed class Ps5PackageSource : IApp0Source
             }
             else
             {
-                GetBlock(index).AsSpan(within, length).CopyTo(destination[done..]);
+                var (entry, bytes) = GetBlock(index);
+                try
+                {
+                    bytes.AsSpan(within, length).CopyTo(destination[done..]);
+                }
+                finally
+                {
+                    ReleaseBlock(entry);
+                }
             }
 
             done += length;
@@ -531,7 +551,7 @@ public sealed class Ps5PackageSource : IApp0Source
             return false;
         }
 
-        var entry = Acquire(index, out var owner, out _, countStats: false);
+        var entry = Acquire(index, out var owner, out _, reader: false);
         if (!owner)
         {
             Interlocked.Decrement(ref _readAheadInFlight);
@@ -569,20 +589,73 @@ public sealed class Ps5PackageSource : IApp0Source
     }
 
     // The decoded bytes of a block, from the cache, from a decode another thread is running, or
-    // decoded here.
-    private byte[] GetBlock(int index)
+    // decoded here. The caller reads them, then gives the entry back (ReleaseBlock).
+    private (CacheEntry Entry, byte[] Bytes) GetBlock(int index)
     {
-        var entry = Acquire(index, out var owner, out var ready, countStats: true);
-        if (ready is not null)
+        var entry = Acquire(index, out var owner, out var ready, reader: true);
+        try
         {
-            return ready;
-        }
+            if (ready is not null)
+            {
+                return (entry, ready);
+            }
 
-        return owner ? Decode(entry) : entry.Completion.Task.GetAwaiter().GetResult();
+            return (entry, owner ? Decode(entry) : entry.Completion.Task.GetAwaiter().GetResult());
+        }
+        catch
+        {
+            ReleaseBlock(entry);
+            throw;
+        }
     }
 
-    // Finds or creates the cache entry of a block. The caller that creates it owns the decode.
-    private CacheEntry Acquire(int index, out bool owner, out byte[]? ready, bool countStats)
+    // A reader is done with the entry's bytes: an entry evicted meanwhile gives its buffer up after its last reader.
+    private void ReleaseBlock(CacheEntry entry)
+    {
+        lock (_gate)
+        {
+            entry.Readers--;
+            if (entry.Readers == 0 && entry.Evicted && entry.Data is { } data)
+            {
+                entry.Data = null;
+                KeepSpare(data);
+            }
+        }
+    }
+
+    // Under _gate.
+    private void KeepSpare(byte[] buffer)
+    {
+        if (_spareBytes + buffer.Length > SpareBytesLimit)
+        {
+            return;
+        }
+
+        if (!_spareBuffers.TryGetValue(buffer.Length, out var spares))
+        {
+            spares = new Stack<byte[]>();
+            _spareBuffers.Add(buffer.Length, spares);
+        }
+
+        spares.Push(buffer);
+        _spareBytes += buffer.Length;
+    }
+
+    // Under _gate.
+    private byte[]? TakeSpare(int size)
+    {
+        if (!_spareBuffers.TryGetValue(size, out var spares) || !spares.TryPop(out var buffer))
+        {
+            return null;
+        }
+
+        _spareBytes -= buffer.Length;
+        return buffer;
+    }
+
+    // Finds or creates the cache entry of a block. The caller that creates it owns the decode. A reader is counted on the
+    // entry until it calls ReleaseBlock.
+    private CacheEntry Acquire(int index, out bool owner, out byte[]? ready, bool reader)
     {
         lock (_gate)
         {
@@ -596,8 +669,9 @@ public sealed class Ps5PackageSource : IApp0Source
                     _lru.AddFirst(node);
                 }
 
-                if (countStats)
+                if (reader)
                 {
+                    entry.Readers++;
                     _hits++;
                 }
 
@@ -608,8 +682,9 @@ public sealed class Ps5PackageSource : IApp0Source
             _entries.Add(index, entry);
             owner = true;
             ready = null;
-            if (countStats)
+            if (reader)
             {
+                entry.Readers++;
                 _misses++;
             }
 
@@ -621,7 +696,15 @@ public sealed class Ps5PackageSource : IApp0Source
     {
         try
         {
-            var buffer = new byte[_image.GetBlock(entry.Index).Uncompressed];
+            var size = (int)_image.GetBlock(entry.Index).Uncompressed;
+            byte[]? spare;
+            lock (_gate)
+            {
+                spare = TakeSpare(size);
+            }
+
+            // DecodeBlock writes every byte of the block, so a reused buffer needs no clearing.
+            var buffer = spare ?? new byte[size];
             var started = Stopwatch.GetTimestamp();
             _readers.Value!.DecodeBlock(entry.Index, buffer);
             Interlocked.Add(ref _decodeTicks, Stopwatch.GetTimestamp() - started);
@@ -638,6 +721,16 @@ public sealed class Ps5PackageSource : IApp0Source
                     _lru.RemoveLast();
                     _entries.Remove(oldest.Value.Index);
                     _cacheBytes -= oldest.Value.Data!.Length;
+                    if (oldest.Value.Readers == 0)
+                    {
+                        var evicted = oldest.Value.Data!;
+                        oldest.Value.Data = null;
+                        KeepSpare(evicted);
+                    }
+                    else
+                    {
+                        oldest.Value.Evicted = true;
+                    }
                 }
             }
 

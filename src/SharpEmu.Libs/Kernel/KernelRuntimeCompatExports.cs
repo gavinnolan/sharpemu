@@ -387,7 +387,7 @@ public static partial class KernelRuntimeCompatExports
         LibraryName = "libKernel")]
     public static int KernelReadTsc(CpuContext ctx)
     {
-        ctx[CpuRegister.Rax] = ReadTscCounter();
+        ctx[CpuRegister.Rax] = GuestClockHold.HoldsTsc ? GuestClockHold.GuestTsc() : ReadTscCounter();
         return (int)OrbisGen2Result.ORBIS_GEN2_OK;
     }
 

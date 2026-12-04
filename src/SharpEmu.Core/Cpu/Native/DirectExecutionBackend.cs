@@ -1524,7 +1524,9 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		}
 
 		var tscMultiplier = KernelRuntimeCompatExports.GuestTscMultiplier;
-		ReadOnlySpan<byte> code = nid switch
+		// A held guest TSC (GuestClockHold.HoldsTsc): sceKernelReadTsc calls the routine rewritten RDTSCs call.
+		var heldTsc = nid == "-2IRUCO--PM" && SharpEmu.HLE.GuestClockHold.HoldsTsc && KernelRuntimeCompatExports.HostTscIsRdtsc;
+		ReadOnlySpan<byte> code = heldTsc ? SharpEmu.Core.Loader.GuestTscThunk.ReadTscStub() : nid switch
 		{
 			"-2IRUCO--PM" when !KernelRuntimeCompatExports.HostTscIsRdtsc => default,
 			"-2IRUCO--PM" when tscMultiplier == 0 =>
@@ -1772,7 +1774,7 @@ public sealed unsafe partial class DirectExecutionBackend : INativeCpuBackend, I
 		}
 
 		code.CopyTo(new Span<byte>(memory, code.Length));
-		if (nid == "-2IRUCO--PM" && tscMultiplier != 0)
+		if (nid == "-2IRUCO--PM" && tscMultiplier != 0 && !heldTsc)
 		{
 			*(ulong*)((byte*)memory + 11) = tscMultiplier;
 		}

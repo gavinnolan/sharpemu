@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 using Iced.Intel;
+using SharpEmu.HLE;
 using SharpEmu.Libs.Kernel;
 using static Iced.Intel.AssemblerRegisters;
 
@@ -12,7 +13,8 @@ internal static class RdtscRewrite
     internal static ulong Multiplier { get; } =
         KernelRuntimeCompatExports.HostTscIsRdtsc ? KernelRuntimeCompatExports.GuestTscMultiplier : 0;
 
-    internal static bool IsRequired => Multiplier != 0;
+    // A held guest TSC needs every RDTSC rewritten, whatever the host counter's rate (GuestClockHold.HoldsTsc).
+    internal static bool IsRequired => Multiplier != 0 || GuestClockHold.HoldsTsc;
 
     internal const int MaximumExpansionBytes = 64;
 
@@ -50,6 +52,22 @@ internal static class RdtscRewrite
 
     internal static void EmitExpansion(Assembler a, in Instruction instruction, ulong multiplier)
     {
+        if (GuestClockHold.HoldsTsc)
+        {
+            // The held clock's routine returns the guest TSC in edx:eax and keeps every other register and the flags;
+            // RDTSCP runs first for its ecx (TSC_AUX). The call steps over the red zone a leaf function may keep below rsp.
+            if (instruction.Code == Code.Rdtscp)
+            {
+                a.rdtscp();
+            }
+
+            a.lea(rsp, __[rsp - 128]);
+            a.mov(rax, (ulong)GuestTscThunk.Address);
+            a.call(rax);
+            a.lea(rsp, __[rsp + 128]);
+            return;
+        }
+
         if (instruction.Code == Code.Rdtscp)
         {
             a.rdtscp();

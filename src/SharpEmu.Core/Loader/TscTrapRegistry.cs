@@ -96,7 +96,9 @@ internal static unsafe class TscTrapRegistry
             return false;
         }
 
-        var scaled = KernelRuntimeCompatExports.ScaleTsc(counter, RdtscRewrite.Multiplier);
+        var scaled = SharpEmu.HLE.GuestClockHold.HoldsTsc
+            ? SharpEmu.HLE.GuestClockHold.GuestTsc()
+            : KernelRuntimeCompatExports.ScaleTsc(counter, RdtscRewrite.Multiplier);
         rax = (uint)scaled;
         rdx = scaled >> 32;
         nextRip = rip + (ulong)site.Trap.Length;

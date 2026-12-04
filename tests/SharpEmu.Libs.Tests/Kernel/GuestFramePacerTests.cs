@@ -40,8 +40,23 @@ public sealed class GuestFramePacerTests
     [Fact]
     public void ConfiguredDefaultBudgetsAQuarterSecondOfGuestFrameTime()
     {
-        var disabled = Environment.GetEnvironmentVariable("SHARPEMU_MIN_GUEST_FPS") == "0";
-        Assert.Equal(disabled ? 0d : 4d, GuestFramePacer.MinGuestFps);
+        Assert.Equal(
+            GuestFramePacer.ParseMinGuestFps(Environment.GetEnvironmentVariable("SHARPEMU_MIN_GUEST_FPS")),
+            GuestFramePacer.MinGuestFps);
+        Assert.Equal(4d, GuestFramePacer.ParseMinGuestFps(null));
+    }
+
+    [Theory]
+    [InlineData("0", 0d)]
+    [InlineData("30", 30d)]
+    [InlineData("12.5", 12.5d)]
+    [InlineData("", 4d)]
+    [InlineData("fast", 4d)]
+    [InlineData("-1", 4d)]
+    [InlineData("NaN", 4d)]
+    public void TheGuestFpsTargetIsReadFromTheVariable(string value, double expected)
+    {
+        Assert.Equal(expected, GuestFramePacer.ParseMinGuestFps(value));
     }
 
     [Fact]

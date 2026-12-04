@@ -49,7 +49,8 @@ public sealed unsafe class GuestTscThunkTests
     }
 
     // A thread that reads the paused counter in a loop sleeps once it has read it SpinReads times in a row, and every read
-    // still returns the held value and keeps the registers a rewritten RDTSC must keep.
+    // still returns the held value and keeps the registers a rewritten RDTSC must keep. The count is the thread's own
+    // entry in the spin table (thread id, last read, count), read back here rather than timed.
     [Fact]
     public void ASpinningReaderOfAPausedClockSleepsAndKeepsItsRegisters()
     {
@@ -57,32 +58,37 @@ public sealed unsafe class GuestTscThunkTests
         var spin = GuestTscThunk.AllocateSpinYield(3_000_000_000UL, reads: 4);
         // Generous: the loop's reads are a few hundred nanoseconds apart, well inside the gap.
         using var harness = new Harness(0, spin with { GapTicks = 3_000_000 });
+        var entry = (ulong*)spin.Table + ((GetCurrentThreadId() >> 2) & (GuestTscThunk.SpinEntries - 1)) * 4;
         harness.State[1] = 1;
         harness.State[2] = 0x5000;
         harness.State[3] = 0x1000;
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         harness.Run(reads: 3);
-        var fast = watch.Elapsed;
         Assert.Equal(0x4000UL, harness.Result);
         harness.AssertRegistersKept();
-        Assert.True(fast < TimeSpan.FromMilliseconds(1), $"three reads took {fast.TotalMilliseconds} ms");
-        // The first read of a run restarts the count (its last read was long ago); reads 6 to 12 each sleep a millisecond.
-        watch.Restart();
+        Assert.Equal((ulong)GetCurrentThreadId(), entry[0]);
+        Assert.Equal(2UL, entry[2]);
+
+        // Twelve reads in a row: the count reaches 4 on the fifth and every read from then on sleeps a millisecond.
+        Thread.Sleep(5);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         harness.Run(reads: 12);
-        Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(8), $"slept {watch.Elapsed.TotalMilliseconds} ms");
+        Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(4), $"slept {watch.Elapsed.TotalMilliseconds} ms");
+        Assert.Equal(11UL, entry[2]);
         Assert.Equal(0x4000UL, harness.Result);
         harness.AssertRegistersKept();
 
-        // A paused read after a longer gap (the clock ran, or the thread worked) restarts the count: fast again.
+        // A paused read after a longer gap (the clock ran, or the thread worked) restarts the count.
         harness.State[1] = 0;
         harness.Run(reads: 1);
         Thread.Sleep(5);
         harness.State[1] = 1;
-        watch.Restart();
         harness.Run(reads: 3);
-        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(1), $"took {watch.Elapsed.TotalMilliseconds} ms");
+        Assert.Equal(2UL, entry[2]);
         harness.AssertRegistersKept();
     }
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
 
     private static ulong Scale(ulong counter, ulong multiplier) =>
         multiplier == 0 ? counter : (ulong)(((UInt128)counter * multiplier) >> 32);

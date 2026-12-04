@@ -48,6 +48,42 @@ public sealed unsafe class GuestTscThunkTests
         harness.AssertRegistersKept();
     }
 
+    // A thread that reads the paused counter in a loop sleeps once it has read it SpinReads times in a row, and every read
+    // still returns the held value and keeps the registers a rewritten RDTSC must keep.
+    [Fact]
+    public void ASpinningReaderOfAPausedClockSleepsAndKeepsItsRegisters()
+    {
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64 || !OperatingSystem.IsWindows()) return;
+        var spin = GuestTscThunk.AllocateSpinYield(3_000_000_000UL, reads: 4);
+        // Generous: the loop's reads are a few hundred nanoseconds apart, well inside the gap.
+        using var harness = new Harness(0, spin with { GapTicks = 3_000_000 });
+        harness.State[1] = 1;
+        harness.State[2] = 0x5000;
+        harness.State[3] = 0x1000;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        harness.Run(reads: 3);
+        var fast = watch.Elapsed;
+        Assert.Equal(0x4000UL, harness.Result);
+        harness.AssertRegistersKept();
+        Assert.True(fast < TimeSpan.FromMilliseconds(1), $"three reads took {fast.TotalMilliseconds} ms");
+        // The first read of a run restarts the count (its last read was long ago); reads 6 to 12 each sleep a millisecond.
+        watch.Restart();
+        harness.Run(reads: 12);
+        Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(8), $"slept {watch.Elapsed.TotalMilliseconds} ms");
+        Assert.Equal(0x4000UL, harness.Result);
+        harness.AssertRegistersKept();
+
+        // A paused read after a longer gap (the clock ran, or the thread worked) restarts the count: fast again.
+        harness.State[1] = 0;
+        harness.Run(reads: 1);
+        Thread.Sleep(5);
+        harness.State[1] = 1;
+        watch.Restart();
+        harness.Run(reads: 3);
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(1), $"took {watch.Elapsed.TotalMilliseconds} ms");
+        harness.AssertRegistersKept();
+    }
+
     private static ulong Scale(ulong counter, ulong multiplier) =>
         multiplier == 0 ? counter : (ulong)(((UInt128)counter * multiplier) >> 32);
 
@@ -60,36 +96,64 @@ public sealed unsafe class GuestTscThunkTests
 
     private sealed class Harness : IDisposable
     {
+        private const ulong R8Marker = 0x0808_0808_1234_5678;
+        private const ulong R10Marker = 0x1010_1010_8765_4321;
+        private const ulong XmmMarker = 0x7EAD_BEEF_7EAD_BEEF;
+
         private readonly nint _code;
         private readonly ulong* _output;
 
         public ulong* State { get; }
 
-        public Harness(ulong multiplier)
+        // The routine runs `reads` times in a loop (the output's [6]) and the last read's registers are kept, as a guest
+        // loop on RDTSC would see them. rsi and the caller's own rbx/rbp/r12-r15 are callee-saved here and preserved.
+        public Harness(ulong multiplier, GuestTscThunk.SpinYield? spin = null)
         {
             State = (ulong*)NativeMemory.AlignedAlloc(64, 64);
             NativeMemory.Clear(State, 64);
-            _output = (ulong*)NativeMemory.AlignedAlloc(8 * 8, 64);
+            _output = (ulong*)NativeMemory.AlignedAlloc(16 * 8, 64);
             var a = new Assembler(64);
             var thunk = a.CreateLabel();
+            var loop = a.CreateLabel();
+            a.push(rsi);
+            a.push(rdi);
+            a.push(rbx);
             a.mov(r11, OperatingSystem.IsWindows() ? rcx : rdi);
+            a.mov(rbx, __qword_ptr[r11 + 48]);
+            a.Label(ref loop);
             a.mov(rcx, RcxMarker);
             a.mov(rsi, RsiMarker);
+            a.mov(r8, R8Marker);
+            a.mov(r10, R10Marker);
+            a.mov(rax, XmmMarker);
+            a.movq(xmm0, rax);
+            a.movq(xmm5, rax);
             a.cmp(rcx, rsi);
             a.pushfq();
             a.pop(r9);
             a.call(thunk);
             a.pushfq();
-            a.pop(r10);
+            a.pop(rdi);
+            a.dec(rbx);
+            a.jnz(loop);
             a.mov(__qword_ptr[r11], rax);
             a.mov(__qword_ptr[r11 + 8], rdx);
             a.mov(__qword_ptr[r11 + 16], rcx);
             a.mov(__qword_ptr[r11 + 24], rsi);
             a.mov(__qword_ptr[r11 + 32], r9);
-            a.mov(__qword_ptr[r11 + 40], r10);
+            a.mov(__qword_ptr[r11 + 40], rdi);
+            a.mov(__qword_ptr[r11 + 56], r8);
+            a.mov(__qword_ptr[r11 + 64], r10);
+            a.movq(rax, xmm0);
+            a.mov(__qword_ptr[r11 + 72], rax);
+            a.movq(rax, xmm5);
+            a.mov(__qword_ptr[r11 + 80], rax);
+            a.pop(rbx);
+            a.pop(rdi);
+            a.pop(rsi);
             a.ret();
             a.Label(ref thunk);
-            GuestTscThunk.Emit(a, (ulong)State, multiplier);
+            GuestTscThunk.Emit(a, (ulong)State, multiplier, spin);
             _code = (nint)HostMemory.Alloc(null, 0x1000, HostMemory.MEM_RESERVE | HostMemory.MEM_COMMIT, HostMemory.PAGE_EXECUTE_READWRITE);
             Assert.NotEqual(0, _code);
             var writer = new BufferWriter();
@@ -108,9 +172,10 @@ public sealed unsafe class GuestTscThunkTests
             }
         }
 
-        public void Run()
+        public void Run(int reads = 1)
         {
-            for (var i = 0; i < 8; i++) _output[i] = 0;
+            for (var i = 0; i < 16; i++) _output[i] = 0;
+            _output[6] = (ulong)reads;
             ((delegate* unmanaged<ulong*, void>)_code)(_output);
         }
 
@@ -119,6 +184,10 @@ public sealed unsafe class GuestTscThunkTests
             Assert.Equal(RcxMarker, _output[2]);
             Assert.Equal(RsiMarker, _output[3]);
             Assert.Equal(_output[4], _output[5]);
+            Assert.Equal(R8Marker, _output[7]);
+            Assert.Equal(R10Marker, _output[8]);
+            Assert.Equal(XmmMarker, _output[9]);
+            Assert.Equal(XmmMarker, _output[10]);
         }
 
         public void Dispose()

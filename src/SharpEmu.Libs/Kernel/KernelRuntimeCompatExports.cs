@@ -397,6 +397,8 @@ public static partial class KernelRuntimeCompatExports
 
     internal static bool HostTscIsRdtsc => _rdtscReader is not null;
 
+    internal static ulong HostTscFrequency => _hostTscFrequency;
+
     // The host counter at the console rate. It keeps running while the guest clock is held: guest code reads it natively
     // too (GuestClockHold).
     internal static ulong ReadTscCounter() => ScaleTsc(

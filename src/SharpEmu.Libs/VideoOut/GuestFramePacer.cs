@@ -31,10 +31,20 @@ internal sealed class GuestFramePacer : IDisposable
             ? fps
             : DefaultMinGuestFps;
 
+    // SHARPEMU_GUEST_PACER_STRICT=1: a frame past its budget holds the clock until its flip whether or not the command stream
+    // is producing, so the time the guest's own threads spend between submissions (HLE calls, guarded writes, its CPU work
+    // slowed by the host) is not the game's either, and scenes and movies keep one budget of guest time per frame. A guest
+    // thread may wait on the clock before it submits the rest of the frame (a timed sleep, a spin on the TSC): while the
+    // stream does not produce, the held clock creeps, running for one pacer poll in every CreepPeriod, so such a wait still
+    // ends, many times slower than its length, instead of never.
+    public static bool Strict { get; } = Environment.GetEnvironmentVariable("SHARPEMU_GUEST_PACER_STRICT") == "1";
+    private static readonly long CreepPeriod = Stopwatch.Frequency / 20;
+
     public static long Holds;
     public static long HeldTicks;
     // Held time in which only the GPU was producing (the stream blocked on a label).
     public static long GpuHeldTicks;
+    public static long Creeps;
 
     private readonly Func<bool> _producing;
     private readonly Func<bool>? _gpuProducing;
@@ -43,6 +53,7 @@ internal sealed class GuestFramePacer : IDisposable
     private readonly Thread _thread;
     private long _lastFlip;
     private long _heldSince;
+    private long _lastCreep;
     private long _lastPoll;
     private bool _held;
     private bool _gpuOnly;
@@ -89,15 +100,22 @@ internal sealed class GuestFramePacer : IDisposable
             var producing = _producing();
             _gpuOnly = !producing && _gpuProducing?.Invoke() == true;
             producing |= _gpuOnly;
-            if (!_held && producing && now - _lastFlip > _budget)
+            if (!_held && (producing || Strict) && now - _lastFlip > _budget)
             {
                 _held = true;
                 _heldSince = now;
                 Interlocked.Increment(ref Holds);
                 GuestClockHold.Pause();
             }
-            else if (_held && !producing)
+            else if (_held && !producing && (!Strict || now - _lastCreep >= CreepPeriod))
             {
+                // Strict: one poll of running time; the next poll holds again while the frame is still over its budget.
+                if (Strict)
+                {
+                    _lastCreep = now;
+                    Interlocked.Increment(ref Creeps);
+                }
+
                 Release();
             }
         }
@@ -125,8 +143,9 @@ internal sealed class GuestFramePacer : IDisposable
         var holds = Interlocked.Exchange(ref Holds, 0);
         var ticks = Interlocked.Exchange(ref HeldTicks, 0);
         var gpuTicks = Interlocked.Exchange(ref GpuHeldTicks, 0);
+        var creeps = Interlocked.Exchange(ref Creeps, 0);
         return FormattableString.Invariant(
-            $"guest_pacer=holds:{holds},held_ms:{ticks * 1000 / Stopwatch.Frequency},gpu_held_ms:{gpuTicks * 1000 / Stopwatch.Frequency}");
+            $"guest_pacer=holds:{holds},held_ms:{ticks * 1000 / Stopwatch.Frequency},gpu_held_ms:{gpuTicks * 1000 / Stopwatch.Frequency},creeps:{creeps}");
     }
 
     public void Dispose()

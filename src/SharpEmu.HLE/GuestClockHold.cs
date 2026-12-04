@@ -10,15 +10,42 @@ namespace SharpEmu.HLE;
 // thousand programs lasts many guest seconds, and a title whose scenes run on the clock (a cutscene's shots, a streamer's
 // per-frame budget, a watchdog) moves on while nothing was drawn or requested. While held, the process time and the
 // monotonic clocks do not move, guest sleeps last until the guest time they asked for has passed, and blocking audio
-// outputs wait. The wall clock and the TSC keep running: the TSC follows the host on every path, as guest code reads it
-// without the kernel (its import and its RDTSC instructions run natively) and a TSC the kernel held would disagree with
-// those reads. Holding the native reads too is left for later. Nested and concurrent holds share one pause.
+// outputs wait. The wall clock keeps running. By default the TSC does too: guest code reads it without the kernel (its
+// import and its RDTSC instructions run natively), and a TSC only the kernel held would disagree with those reads. With
+// SHARPEMU_HOLD_GUEST_TSC=1 every TSC read holds as well: the loader rewrites RDTSC and RDTSCP to call a native routine
+// that reads the hold state published in TscState, sceKernelReadTsc's native stub calls the same routine, and the kernel
+// export reads GuestTsc. A title that paces its scenes by the TSC then slows with the pacer as one paced by the process
+// time does. Nested and concurrent holds share one pause.
 // SHARPEMU_PAUSE_ON_COMPILE=0 turns off the holds for shader programs (Scope); other holders, such as the frame pacer,
 // pause the clock all the same.
-public static class GuestClockHold
+public static unsafe class GuestClockHold
 {
     public static bool CompileHolds { get; internal set; } =
         Environment.GetEnvironmentVariable("SHARPEMU_PAUSE_ON_COMPILE") != "0";
+
+    public static bool HoldsTsc { get; } = Environment.GetEnvironmentVariable("SHARPEMU_HOLD_GUEST_TSC") == "1";
+
+    // The hold state for native TSC readers, written under Gate: +0 sequence (int, odd while written), +8 paused (0 or 1),
+    // +16 the guest TSC when the pause began, +24 the guest TSC ticks held so far. A reader takes the guest TSC (the host
+    // counter at the console rate), uses +16 instead while paused, and subtracts +24, as GuestTsc does.
+    public static readonly ulong* TscState = AllocateTscState();
+
+    private static ulong* AllocateTscState()
+    {
+        var state = (ulong*)System.Runtime.InteropServices.NativeMemory.AlignedAlloc(64, 64);
+        System.Runtime.InteropServices.NativeMemory.Clear(state, 64);
+        return state;
+    }
+
+    private static void PublishTscState(bool paused, ulong pausedAtTsc, ulong heldTsc)
+    {
+        var sequence = (int*)TscState;
+        Volatile.Write(ref *sequence, *sequence + 1);
+        Volatile.Write(ref TscState[1], paused ? 1UL : 0UL);
+        Volatile.Write(ref TscState[2], pausedAtTsc);
+        Volatile.Write(ref TscState[3], heldTsc);
+        Volatile.Write(ref *sequence, *sequence + 1);
+    }
 
     private static readonly object Gate = new();
     private static int _depth;
@@ -81,6 +108,7 @@ public static class GuestClockHold
             Volatile.Write(ref _pausedAtStopwatch, Stopwatch.GetTimestamp());
             Volatile.Write(ref _pausedAtTsc, _rawTsc());
             Volatile.Write(ref _paused, 1);
+            PublishTscState(true, _pausedAtTsc, _heldTsc);
             Interlocked.Increment(ref _sequence);
         }
     }
@@ -100,6 +128,7 @@ public static class GuestClockHold
             var pausedAtTsc = Volatile.Read(ref _pausedAtTsc);
             Volatile.Write(ref _heldTsc, Volatile.Read(ref _heldTsc) + (nowTsc > pausedAtTsc ? nowTsc - pausedAtTsc : 0));
             Volatile.Write(ref _paused, 0);
+            PublishTscState(false, pausedAtTsc, _heldTsc);
             Volatile.Write(ref _generation, unchecked(_generation + 1));
             Interlocked.Increment(ref _sequence);
 

@@ -37,6 +37,7 @@ internal sealed class VideoOutDisplayClock(long openedAt, ulong processCounter, 
             var boundary = _anchor + (long)elapsed;
             var elapsedTsc = (ulong)((UInt128)elapsed * timestampFrequency / (ulong)Stopwatch.Frequency);
             var process = _anchorProcessCounter + elapsedTsc;
+            var tsc = _anchorTimestampCounter + elapsedTsc;
             if (processTime is not null)
             {
                 var held = GuestClockHold.HeldStopwatchTicks(boundary, timestamp, out var complete);
@@ -50,12 +51,18 @@ internal sealed class VideoOutDisplayClock(long openedAt, ulong processCounter, 
                 var since = (ulong)((UInt128)(ulong)guest * timestampFrequency / (ulong)Stopwatch.Frequency);
                 var now = processTime();
                 process = Math.Max(ProcessCounter, now > since ? now - since : 0);
+                if (GuestClockHold.HoldsTsc)
+                {
+                    // The vblank's TSC follows the held guest TSC, as the title's own TSC reads do.
+                    var guestTsc = GuestClockHold.GuestTsc();
+                    tsc = Math.Max(TimestampCounter, guestTsc > since ? guestTsc - since : 0);
+                }
             }
 
             Count = count;
             LastTimestamp = boundary;
             ProcessCounter = process;
-            TimestampCounter = _anchorTimestampCounter + elapsedTsc;
+            TimestampCounter = tsc;
             return;
         }
     }

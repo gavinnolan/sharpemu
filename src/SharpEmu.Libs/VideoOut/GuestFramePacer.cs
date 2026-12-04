@@ -6,10 +6,10 @@ using SharpEmu.HLE;
 
 namespace SharpEmu.Libs.VideoOut;
 
-// Once a frame has taken longer than 250 ms of wall time while the GPU command
+// Once a frame has taken longer than its budget (250 ms of wall time by default) while the GPU command
 // stream is still producing it, the guest clock stands still until that frame's flip (GuestClockHold, as while the stream
 // waits for shader programs). A title whose scenes run on the clock (a cutscene's shots, a streamer that advances one stage
-// per presented frame, exposure that adapts per frame) then has four frames per guest second as its target: emulation slower than
+// per presented frame, exposure that adapts per frame) then has four frames per guest second (MinGuestFps) as its target: emulation slower than
 // that plays its scenes in slow motion instead of skipping the streaming and per-frame work between their shots. Blocking
 // audio outputs wait while it holds, as they do for the compile hold. The hold ends as soon as the stream stops producing
 // (no queued work, or every queue blocked on a label), so a guest thread that waits on the clock before it submits more
@@ -19,8 +19,17 @@ namespace SharpEmu.Libs.VideoOut;
 // GPU's labels: under one frame per guest second.
 internal sealed class GuestFramePacer : IDisposable
 {
-    public static double MinGuestFps { get; } =
-        Environment.GetEnvironmentVariable("SHARPEMU_MIN_GUEST_FPS") == "0" ? 0 : 4;
+    public const double DefaultMinGuestFps = 4;
+
+    // SHARPEMU_MIN_GUEST_FPS: 0 turns the pacer off; another number sets the target (30 gives the guest one console frame of
+    // time per frame, so scenes and their movies play frame for frame however slow the emulation is).
+    public static double MinGuestFps { get; } = ParseMinGuestFps(Environment.GetEnvironmentVariable("SHARPEMU_MIN_GUEST_FPS"));
+
+    internal static double ParseMinGuestFps(string? value) =>
+        double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+            out var fps) && double.IsFinite(fps) && fps >= 0
+            ? fps
+            : DefaultMinGuestFps;
 
     public static long Holds;
     public static long HeldTicks;

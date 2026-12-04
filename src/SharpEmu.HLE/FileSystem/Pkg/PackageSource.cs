@@ -24,7 +24,10 @@ internal sealed class PackageSource : IDisposable
     public PackageSource(string path)
         : this(File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.RandomAccess), null)
     {
+        _cache = PackageReadCache.TryOpen(path, Length);
     }
+
+    private readonly PackageReadCache? _cache;
 
     private PackageSource(SafeFileHandle handle, long? originalLength)
     {
@@ -202,6 +205,17 @@ internal sealed class PackageSource : IDisposable
 
     private void ReadFile(Span<byte> buffer, long offset)
     {
+        if (_cache is { } cache)
+        {
+            cache.Read(buffer, offset, Length, ReadPackageFile);
+            return;
+        }
+
+        ReadPackageFile(buffer, offset);
+    }
+
+    private void ReadPackageFile(Span<byte> buffer, long offset)
+    {
         var done = 0;
         while (done < buffer.Length)
         {
@@ -241,7 +255,11 @@ internal sealed class PackageSource : IDisposable
         return bytes;
     }
 
-    public void Dispose() => _handle.Dispose();
+    public void Dispose()
+    {
+        _cache?.Dispose();
+        _handle.Dispose();
+    }
 }
 
 // A read-only, seekable Stream over a PackageSource for readers written against Stream (the PS4

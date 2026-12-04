@@ -46,6 +46,28 @@ public sealed class GuestFramePacerTests
         Assert.Equal(4d, GuestFramePacer.ParseMinGuestFps(null));
     }
 
+    // Strict: while the stream is idle the held clock creeps, and the time a frame runs past its budget, creeps included,
+    // comes off the next frame's allowance, so the clock averages one budget per flip.
+    [Fact]
+    public void StrictPacingChargesAFramesCreepsToTheNextFrame()
+    {
+        var budget = System.Diagnostics.Stopwatch.Frequency / 20;
+        var slack = System.Diagnostics.Stopwatch.Frequency / 50;
+        using var pacer = new GuestFramePacer(() => false, minGuestFps: 20, strict: true);
+        var start = GuestClockHold.GuestStopwatchTicks();
+        WaitFor(() => pacer.Holding);
+        Thread.Sleep(600);
+        var frame = GuestClockHold.GuestStopwatchTicks() - start;
+        Assert.True(frame > budget, $"creeps ran {frame} ticks, budget {budget}");
+
+        pacer.OnGuestFlip();
+        var flip = GuestClockHold.GuestStopwatchTicks();
+        WaitFor(() => pacer.Holding);
+        var next = GuestClockHold.GuestStopwatchTicks() - flip;
+        Assert.True(next <= Math.Max(0, 2 * budget - frame) + slack,
+            $"next frame ran {next} ticks after a frame of {frame} (budget {budget})");
+    }
+
     [Theory]
     [InlineData("0", 0d)]
     [InlineData("30", 30d)]

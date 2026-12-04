@@ -36,7 +36,9 @@ internal sealed class GuestFramePacer : IDisposable
     // slowed by the host) is not the game's either, and scenes and movies keep one budget of guest time per frame. A guest
     // thread may wait on the clock before it submits the rest of the frame (a timed sleep, a spin on the TSC): while the
     // stream does not produce, the held clock creeps, running for one pacer poll in every CreepPeriod, so such a wait still
-    // ends, many times slower than its length, instead of never.
+    // ends, many times slower than its length, instead of never. The time a frame takes past its budget, creeps included,
+    // comes off the next frames' running time (the frame's allowance, measured on the guest clock), so the guest clock
+    // averages one budget per flip: a scene timed by the clock stays in step with a movie that decodes a frame per flip.
     public static bool Strict { get; } = Environment.GetEnvironmentVariable("SHARPEMU_GUEST_PACER_STRICT") == "1";
     private static readonly long CreepPeriod = Stopwatch.Frequency / 20;
 
@@ -46,6 +48,12 @@ internal sealed class GuestFramePacer : IDisposable
     public static long GpuHeldTicks;
     public static long Creeps;
 
+    private readonly bool _strict;
+    // Strict: the guest clock at the last flip, the guest time the frame may run before it holds, and the guest time past
+    // their budgets earlier frames took (negative: time they had less), which the next allowances pay back.
+    private long _guestAtFlip;
+    private long _allowance;
+    private long _debt;
     private readonly Func<bool> _producing;
     private readonly Func<bool>? _gpuProducing;
     private readonly long _budget;
@@ -59,11 +67,14 @@ internal sealed class GuestFramePacer : IDisposable
     private bool _gpuOnly;
     private volatile bool _stopping;
 
-    public GuestFramePacer(Func<bool> producing, double minGuestFps, Func<bool>? gpuProducing = null)
+    public GuestFramePacer(Func<bool> producing, double minGuestFps, Func<bool>? gpuProducing = null, bool? strict = null)
     {
         _producing = producing;
         _gpuProducing = gpuProducing;
+        _strict = strict ?? Strict;
         _budget = (long)(Stopwatch.Frequency / minGuestFps);
+        _allowance = _budget;
+        _guestAtFlip = GuestClockHold.GuestStopwatchTicks();
         _lastFlip = Stopwatch.GetTimestamp();
         _lastPoll = _lastFlip;
         _thread = new Thread(Run) { IsBackground = true, Name = "SharpEmu guest frame pacer" };
@@ -84,6 +95,14 @@ internal sealed class GuestFramePacer : IDisposable
         lock (_gate)
         {
             _lastFlip = Stopwatch.GetTimestamp();
+            if (_strict)
+            {
+                var guest = GuestClockHold.GuestStopwatchTicks();
+                _debt = Math.Clamp(_debt + (guest - _guestAtFlip) - _budget, -_budget, 8 * _budget);
+                _allowance = Math.Max(0, _budget - _debt);
+                _guestAtFlip = guest;
+            }
+
             Release();
         }
     }
@@ -100,17 +119,20 @@ internal sealed class GuestFramePacer : IDisposable
             var producing = _producing();
             _gpuOnly = !producing && _gpuProducing?.Invoke() == true;
             producing |= _gpuOnly;
-            if (!_held && (producing || Strict) && now - _lastFlip > _budget)
+            var overBudget = _strict
+                ? GuestClockHold.GuestStopwatchTicks() - _guestAtFlip >= _allowance
+                : now - _lastFlip > _budget;
+            if (!_held && (producing || _strict) && overBudget)
             {
                 _held = true;
                 _heldSince = now;
                 Interlocked.Increment(ref Holds);
                 GuestClockHold.Pause();
             }
-            else if (_held && !producing && (!Strict || now - _lastCreep >= CreepPeriod))
+            else if (_held && !producing && (!_strict || now - _lastCreep >= CreepPeriod))
             {
                 // Strict: one poll of running time; the next poll holds again while the frame is still over its budget.
-                if (Strict)
+                if (_strict)
                 {
                     _lastCreep = now;
                     Interlocked.Increment(ref Creeps);

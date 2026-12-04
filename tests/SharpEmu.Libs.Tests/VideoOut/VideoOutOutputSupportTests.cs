@@ -87,6 +87,36 @@ public sealed class VideoOutOutputSupportTests
         Assert.All(status[0x18..].ToArray(), value => Assert.Equal(0, value));
     }
 
+    // A console set up for an HD television reports the HD class before buffers are registered, so the title picks HD
+    // buffers (SHARPEMU_VIDEOOUT_DISPLAY=hd).
+    [Fact]
+    public void AnHdDisplayReportsTheHdClassBeforeBuffersAreRegistered()
+    {
+        var manager = new ModuleManager();
+        manager.RegisterExports(SharpEmu.Generated.SysAbiExportRegistry.CreateExports(Generation.Gen5));
+        var memory = new FakeCpuMemory(MemoryBase, 0x1000);
+        var context = new CpuContext(memory, Generation.Gen5);
+        Assert.True(manager.TryDispatch(OpenNid, context, out _));
+        var handle = context[CpuRegister.Rax];
+        VideoOutExports.HdDisplayOverride = true;
+        try
+        {
+            context[CpuRegister.Rdi] = handle;
+            context[CpuRegister.Rsi] = OptionsAddress;
+            Assert.True(manager.TryDispatch(OutputStatusNid, context, out _));
+            Assert.Equal(0UL, context[CpuRegister.Rax]);
+            var status = new byte[4];
+            Assert.True(memory.TryRead(OptionsAddress, status));
+            Assert.Equal(1U, BinaryPrimitives.ReadUInt32LittleEndian(status));
+        }
+        finally
+        {
+            VideoOutExports.HdDisplayOverride = null;
+            context[CpuRegister.Rdi] = handle;
+            Assert.True(manager.TryDispatch(CloseNid, context, out _));
+        }
+    }
+
     [Theory]
     [InlineData(Generation.Gen4)]
     [InlineData(Generation.Gen5)]

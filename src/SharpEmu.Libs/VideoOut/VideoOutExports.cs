@@ -622,8 +622,7 @@ public static partial class VideoOutExports
             // that reads HD here lays its viewport out for 4K while it renders into 1080p buffers.
             if (ctx.TargetGeneration == Generation.Gen5 && Array.TrueForAll(port.Groups, group => group is null))
             {
-                width = UhdWidth;
-                height = UhdHeight;
+                (width, height) = ReportsHdDisplay ? (HdWidth, HdHeight) : (UhdWidth, UhdHeight);
             }
         }
 
@@ -637,6 +636,16 @@ public static partial class VideoOutExports
 
     private const uint UhdWidth = 3840;
     private const uint UhdHeight = 2160;
+    private const uint HdWidth = 1920;
+    private const uint HdHeight = 1080;
+
+    // The display a PS5 reports before the title registers its buffers: a UHD television unless
+    // SHARPEMU_VIDEOOUT_DISPLAY=hd (or 1080p) asks for an HD one, as a console on a 1080p television reports. A title then
+    // registers HD buffers and may render at a lower internal resolution, which needs less video memory.
+    internal static bool? HdDisplayOverride;
+    private static readonly bool HdDisplayConfigured =
+        Environment.GetEnvironmentVariable("SHARPEMU_VIDEOOUT_DISPLAY")?.Trim().ToLowerInvariant() is "hd" or "1080p";
+    private static bool ReportsHdDisplay => HdDisplayOverride ?? HdDisplayConfigured;
 
     internal static void WriteOutputStatus(Span<byte> status, uint width, uint height, uint refreshRate,
         bool hdrOutputSupported)

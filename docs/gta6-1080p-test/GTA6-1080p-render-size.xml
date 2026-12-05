@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <TitleID>
+    <ID>PPSA38500</ID>
+  </TitleID>
+  <Metadata Name="1080p render size (local)" Author="local" Note="Only with SHARPEMU_VIDEOOUT_DISPLAY=hd. The base-PS5 settings preset sets a 3840x2160 output before the HD display result is applied, so the render config (0x80E7BBAA4) and the six phase viewports start at 4K and the 2D UI lands in the top-left quarter. Replaces the two size getter calls in the render-config fill (0x8040D2A70) with 1920 and 1080." AppVer="01.002.001" AppElf="eboot.bin" ImageBase="0x800000000">
+    <PatchList>
+      <Line Type="bytes" Address="0x8040D2AB3" Value="B880070000"/>
+      <Line Type="bytes" Address="0x8040D2AC1" Value="B838040000"/>
+    </PatchList>
+  </Metadata>
+</Patch>

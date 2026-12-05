@@ -94,7 +94,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
             _prewarmedGraphicsModules = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
             var work = new ConcurrentQueue<GraphicsPrewarmItem>(pending);
-            var workerCount = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+            var workerCount = PrewarmWorkersPerLane;
             var started = Stopwatch.GetTimestamp();
             Interlocked.Add(ref _shaderPrewarmGraphicsTotal, pending.Count);
             Interlocked.Add(ref _shaderPrewarmWorkers, workerCount);

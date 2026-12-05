@@ -74,6 +74,11 @@ internal static unsafe partial class VulkanVideoPresenter
 
         ShaderPrewarmList? IShaderPipelineHost.ShaderPrewarm => Volatile.Read(ref _shaderPrewarmList);
 
+        // Workers per prewarm lane; the compute and graphics lanes run side by side, and by default the title waits for
+        // them. On a 12-thread CPU a cold prewarm of GTA VI's 1,316 compute and 3,750 graphics pipelines took 285 s and
+        // 335 s with 3 workers a lane, 151 s and 185 s with 6, and 128 s and 166 s with 12.
+        private static int PrewarmWorkersPerLane => Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+
         private void StartShaderPrewarm()
         {
             if (!StartShaderPrewarmCore())
@@ -164,7 +169,7 @@ internal static unsafe partial class VulkanVideoPresenter
 
             var work = new ShaderPrewarmQueue<(ComputePrewarmRecord Record, ShaderCodeCapture Code, float StartBy)>(pending,
                 static item => item.Record.Linked is null ? null : item.Record.Hash);
-            var workerCount = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+            var workerCount = PrewarmWorkersPerLane;
             var host = (IShaderPipelineHost)this;
             var sharedInt64Atomics = host.SharedInt64AtomicsEnabled;
             var execGuardElision = host.ExecGuardElisionEnabled;
@@ -247,7 +252,7 @@ internal static unsafe partial class VulkanVideoPresenter
         private void StartPipelinePrewarm(IReadOnlyList<PipelinePrewarmItem> items, IGuestGpuBackend compiler, Action finished)
         {
             var work = new ConcurrentQueue<PipelinePrewarmItem>(items);
-            var workerCount = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+            var workerCount = PrewarmWorkersPerLane;
             Interlocked.Add(ref _shaderPrewarmWorkers, workerCount);
             PrewarmWorkers.Add(new PrewarmPool.Lane(items.Count,
                 (out float start) =>

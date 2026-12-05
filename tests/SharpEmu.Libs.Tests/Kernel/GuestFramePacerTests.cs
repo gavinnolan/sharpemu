@@ -68,6 +68,41 @@ public sealed class GuestFramePacerTests
             $"next frame ran {next} ticks after a frame of {frame} (budget {budget})");
     }
 
+    // SHARPEMU_CARD_FPS: an idle stream never holds at the usual (non-strict) pace; while a card plays the pacer is strict at
+    // the card's rate and holds within that budget; once the card ends it lets the clock run again.
+    [Fact]
+    public void CardModePacesOnlyWhileACardPlays()
+    {
+        var card = false;
+        using var pacer = new GuestFramePacer(() => false, minGuestFps: 4, cardActive: () => Volatile.Read(ref card), cardFps: 30);
+        Thread.Sleep(100);
+        Assert.False(pacer.InCardMode);
+        Assert.False(pacer.Holding);
+
+        Volatile.Write(ref card, true);
+        WaitFor(() => pacer.Holding);
+        Assert.True(pacer.InCardMode);
+        Assert.True(pacer.Holding);
+
+        Volatile.Write(ref card, false);
+        WaitFor(() => !pacer.InCardMode);
+        Assert.False(pacer.InCardMode);
+        WaitFor(() => !pacer.Holding);
+        Assert.False(pacer.Holding);
+        Assert.False(GuestClockHold.Paused);
+    }
+
+    [Theory]
+    [InlineData("30", 30d)]
+    [InlineData("", 0d)]
+    [InlineData("0", 0d)]
+    [InlineData("-5", 0d)]
+    [InlineData("fast", 0d)]
+    public void TheCardFpsIsReadFromTheVariable(string value, double expected)
+    {
+        Assert.Equal(expected, GuestFramePacer.ParseCardFps(value));
+    }
+
     [Theory]
     [InlineData("0", 0d)]
     [InlineData("30", 30d)]

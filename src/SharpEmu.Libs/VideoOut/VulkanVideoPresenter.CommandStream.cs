@@ -552,10 +552,18 @@ internal static unsafe partial class VulkanVideoPresenter
                 {
                     var producer = _commandThread;
                     var timeline = _scheduler.Timeline;
+                    Func<bool>? cardActive = null;
+                    if (GuestFramePacer.CardFps > 0)
+                    {
+                        SharpEmu.HLE.FileSystem.Pkg.GtaMovieCommandWatch.StartOnce();
+                        cardActive = static () => SharpEmu.HLE.FileSystem.Pkg.GtaMovieCommandWatch.CardActive;
+                    }
+
                     _framePacer = new GuestFramePacer(() => producer.Producing, GuestFramePacer.MinGuestFps,
-                        () => producer.Blocked && GpuWorkOutstanding(timeline));
+                        () => producer.Blocked && GpuWorkOutstanding(timeline), cardActive: cardActive,
+                        cardFps: GuestFramePacer.CardFps);
                     Console.Error.WriteLine(FormattableString.Invariant(
-                        $"[LOADER][INFO] Guest frame pacer: the guest clock holds once a frame takes longer than {1000 / GuestFramePacer.MinGuestFps:F0} ms (SHARPEMU_MIN_GUEST_FPS={GuestFramePacer.MinGuestFps})"));
+                        $"[LOADER][INFO] Guest frame pacer: the guest clock holds once a frame takes longer than {1000 / GuestFramePacer.MinGuestFps:F0} ms (SHARPEMU_MIN_GUEST_FPS={GuestFramePacer.MinGuestFps}, SHARPEMU_CARD_FPS={GuestFramePacer.CardFps})"));
                 }
             }
 

@@ -42,13 +42,31 @@ internal sealed class GuestFramePacer : IDisposable
     public static bool Strict { get; } = Environment.GetEnvironmentVariable("SHARPEMU_GUEST_PACER_STRICT") == "1";
     private static readonly long CreepPeriod = Stopwatch.Frequency / 20;
 
+    // SHARPEMU_CARD_FPS: while the title plays a movie the pacer can see (cardActive: GTA VI's credit cards, through
+    // GtaMovieCommandWatch), the pacer runs strict at this rate, so the movie decodes frame for frame, and the rest of the
+    // game keeps its usual pace. A movie paced only by the default four frames per guest second skips most of its frames
+    // when the emulation is slow, and pacing the whole game at the movie's rate slows everything else as much.
+    public static double CardFps { get; } = ParseCardFps(Environment.GetEnvironmentVariable("SHARPEMU_CARD_FPS"));
+
+    internal static double ParseCardFps(string? value) =>
+        double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture,
+            out var fps) && double.IsFinite(fps) && fps > 0
+            ? fps
+            : 0;
+
     public static long Holds;
     public static long HeldTicks;
     // Held time in which only the GPU was producing (the stream blocked on a label).
     public static long GpuHeldTicks;
     public static long Creeps;
+    public static long CardSwitches;
 
-    private readonly bool _strict;
+    private bool _strict;
+    private readonly bool _baseStrict;
+    private readonly long _baseBudget;
+    private readonly long _cardBudget;
+    private readonly Func<bool>? _cardActive;
+    private bool _inCard;
     // Strict: the guest clock at the last flip, the guest time the frame may run before it holds, and the guest time past
     // their budgets earlier frames took (negative: time they had less), which the next allowances pay back.
     private long _guestAtFlip;
@@ -56,7 +74,7 @@ internal sealed class GuestFramePacer : IDisposable
     private long _debt;
     private readonly Func<bool> _producing;
     private readonly Func<bool>? _gpuProducing;
-    private readonly long _budget;
+    private long _budget;
     private readonly object _gate = new();
     private readonly Thread _thread;
     private long _lastFlip;
@@ -67,12 +85,21 @@ internal sealed class GuestFramePacer : IDisposable
     private bool _gpuOnly;
     private volatile bool _stopping;
 
-    public GuestFramePacer(Func<bool> producing, double minGuestFps, Func<bool>? gpuProducing = null, bool? strict = null)
+    public GuestFramePacer(Func<bool> producing, double minGuestFps, Func<bool>? gpuProducing = null, bool? strict = null,
+        Func<bool>? cardActive = null, double cardFps = 0)
     {
         _producing = producing;
         _gpuProducing = gpuProducing;
         _strict = strict ?? Strict;
+        _baseStrict = _strict;
         _budget = (long)(Stopwatch.Frequency / minGuestFps);
+        _baseBudget = _budget;
+        if (cardActive is not null && cardFps > 0)
+        {
+            _cardActive = cardActive;
+            _cardBudget = (long)(Stopwatch.Frequency / cardFps);
+        }
+
         _allowance = _budget;
         _guestAtFlip = GuestClockHold.GuestStopwatchTicks();
         _lastFlip = Stopwatch.GetTimestamp();
@@ -90,10 +117,39 @@ internal sealed class GuestFramePacer : IDisposable
     }
 
     // The command stream reached a guest flip: the next frame's budget starts now.
+    public bool InCardMode
+    {
+        get
+        {
+            lock (_gate) return _inCard;
+        }
+    }
+
+    // Enters or leaves card mode as soon as the movie starts or ends, not at the next flip: a slow frame can last longer
+    // than a card. Either way the frame starts over in the new mode, with no debt and no hold carried across.
+    private void UpdateCardMode()
+    {
+        if (_cardActive is null) return;
+        var card = _cardActive();
+        if (card == _inCard) return;
+        _inCard = card;
+        Release();
+        _strict = card || _baseStrict;
+        _budget = card ? _cardBudget : _baseBudget;
+        _guestAtFlip = GuestClockHold.GuestStopwatchTicks();
+        _lastFlip = Stopwatch.GetTimestamp();
+        _debt = 0;
+        _allowance = _budget;
+        Interlocked.Increment(ref CardSwitches);
+        Console.Error.WriteLine(FormattableString.Invariant(
+            $"[LOADER][INFO] Guest frame pacer: {(card ? "a card plays, strict" : "no card, back to")} {Stopwatch.Frequency / (double)_budget:F0} frames per guest second."));
+    }
+
     public void OnGuestFlip()
     {
         lock (_gate)
         {
+            UpdateCardMode();
             _lastFlip = Stopwatch.GetTimestamp();
             if (_strict)
             {
@@ -113,6 +169,7 @@ internal sealed class GuestFramePacer : IDisposable
         lock (_gate)
         {
             if (_stopping) return;
+            UpdateCardMode();
             var now = Stopwatch.GetTimestamp();
             if (_held && _gpuOnly) Interlocked.Add(ref GpuHeldTicks, now - _lastPoll);
             _lastPoll = now;
@@ -166,8 +223,9 @@ internal sealed class GuestFramePacer : IDisposable
         var ticks = Interlocked.Exchange(ref HeldTicks, 0);
         var gpuTicks = Interlocked.Exchange(ref GpuHeldTicks, 0);
         var creeps = Interlocked.Exchange(ref Creeps, 0);
+        var switches = Interlocked.Exchange(ref CardSwitches, 0);
         return FormattableString.Invariant(
-            $"guest_pacer=holds:{holds},held_ms:{ticks * 1000 / Stopwatch.Frequency},gpu_held_ms:{gpuTicks * 1000 / Stopwatch.Frequency},creeps:{creeps}");
+            $"guest_pacer=holds:{holds},held_ms:{ticks * 1000 / Stopwatch.Frequency},gpu_held_ms:{gpuTicks * 1000 / Stopwatch.Frequency},creeps:{creeps},card_switches:{switches}");
     }
 
     public void Dispose()

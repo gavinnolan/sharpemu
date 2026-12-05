@@ -57,12 +57,16 @@ internal sealed class GpuResidency(Action<DeviceMemory, float> setPriority)
         _ => Role.Buffer,
     };
 
+    // A texture in use ranks with targets and bound buffers. When a title's working set exceeds local memory the driver
+    // keeps the high band resident and moves the rest to system memory; at the default band GTA VI's textures (sampled every
+    // frame) moved, and the GPU read them over PCIe at ~20 GB/s with its shader cores stalled (intro 1.5x slower on a 6 GB
+    // card than with textures in the high band, ~1.3 GB/s).
     private static Band Desired(Role role, bool cold) => role switch
     {
         Role.IdleImage or Role.IdleScratch or Role.IdleBuffer or Role.EmptySlab or Role.Upload or Role.Readback => Band.Low,
         Role.Texture or Role.Color or Role.Depth or Role.WrittenImage when cold => Band.Low,
         Role.Slab or Role.BoundBuffer when cold => Band.Default,
-        Role.Color or Role.Depth or Role.WrittenImage or Role.BoundBuffer or Role.Slab or Role.Flip or Role.Scratch => Band.High,
+        Role.Texture or Role.Color or Role.Depth or Role.WrittenImage or Role.BoundBuffer or Role.Slab or Role.Flip or Role.Scratch => Band.High,
         _ => Band.Default,
     };
 

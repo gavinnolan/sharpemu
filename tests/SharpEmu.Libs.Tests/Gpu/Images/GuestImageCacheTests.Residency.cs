@@ -32,7 +32,7 @@ public sealed partial class GuestImageCacheTests
         Assert.Equal(Band.Low, texture.Applied);
         Assert.Equal(Band.Default, shared.Applied);
         texture.Use(Role.Texture);
-        Assert.Equal(Band.Default, texture.Applied);
+        Assert.Equal(Band.High, texture.Applied);
         texture.Use(Role.WrittenImage);
         Assert.Equal(Band.High, texture.Applied);
         shared.Use(Role.Slab);
@@ -80,7 +80,7 @@ public sealed partial class GuestImageCacheTests
         var next = harness.Acquire(ref request);
         Assert.Same(entry, harness.Image(next).Backing.Residency);
         if (entry is not null) Assert.Equal(Role.Texture, entry.Kind);
-        if (entry is not null) Assert.Equal(Band.Default, entry.Applied);
+        if (entry is not null) Assert.Equal(Band.High, entry.Applied);
         harness.Worker.Run(() => harness.Images.DeleteImageForTest(next));
         harness.Finish();
         _vulkan.AssertNoValidationMessages();
